@@ -167,6 +167,20 @@ impl ReleaseSettings {
 }
 
 impl Project {
+    /// A project with only a name: no environments yet, every other setting at its default.
+    pub fn named(name: &str) -> Self {
+        Project {
+            name: name.to_string(),
+            environments: vec![],
+            api_key_header: auth::default_api_key_header(),
+            idempotency_header: auth::default_idempotency_header(),
+            auth: BTreeMap::new(),
+            release: ReleaseSettings::default(),
+            resource_kinds: serde_json::Map::new(),
+            dir: PathBuf::new(),
+        }
+    }
+
     pub fn load(repo: &Path) -> Result<Self, String> {
         let dir = repo.join("seki");
         let mut project: Project = read_yaml(&dir.join("project.yaml"))?;

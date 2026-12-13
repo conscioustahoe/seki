@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeader;
 
-use crate::cli::{self, Remote};
+use crate::cli::{self, Command, Remote};
 use crate::db::Db;
 use crate::exec::Executor;
 use crate::flow::Flow;
@@ -80,7 +80,9 @@ pub async fn serve(project: &str) -> Result<(), String> {
     let app = Router::new()
         .route("/api/project", get(get_project))
         .route("/api/flow", get(get_flow))
+        .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/releases", post(add_release))
+        .route("/api/prs", post(add_pr))
         .route("/api/runs", get(list_runs).post(start_run))
         .route("/api/runs/{id}", get(get_run))
         .route("/api/runs/{id}/approve", post(approve))
@@ -97,6 +99,17 @@ pub async fn serve(project: &str) -> Result<(), String> {
     tracing::info!("seki on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("bind {addr}: {e}"))?;
     axum::serve(listener, app).await.map_err(|e| format!("serve: {e}"))
+}
+
+/// The project's settings as YAML, for the settings page to edit.
+async fn get_settings(State(state): State<AppState>) -> Result<String, ApiError> {
+    cli::execute(&state.db, Command::ProjectGet { project: state.project.clone() }).map_err(bad)
+}
+
+/// Replace the project's settings with the YAML sent. Refused, and nothing saved, if a plan would
+/// no longer compile with them.
+async fn put_settings(State(state): State<AppState>, settings: String) -> Result<String, ApiError> {
+    cli::execute(&state.db, Command::ProjectPut { project: state.project.clone(), settings }).map_err(bad)
 }
 
 #[derive(Deserialize)]
@@ -358,6 +371,25 @@ async fn add_release(State(state): State<AppState>, Json(req): Json<ReleaseReque
         .write(|tx| drafts.iter().try_for_each(|(p, source)| plans::put(tx, &state.project, p, source, "+ release").map(|_| ())))
         .map_err(bad)?;
     tracing::info!(tag, prs = ?prs, flags = ?flags, "drafted release");
+    Ok(Json(json!({ "path": path })))
+}
+
+#[derive(Deserialize)]
+struct PrRequest {
+    number: u64,
+}
+
+/// Draft prs/<number> from the PR on GitHub, starting from the project's PR template.
+async fn add_pr(State(state): State<AppState>, Json(req): Json<PrRequest>) -> Result<Json<Value>, ApiError> {
+    let record = state.record()?;
+    let path = format!("prs/{}", req.number);
+    if state.db.read(|tx| plans::head(tx, &state.project, &path)).map_err(bad)?.is_some() {
+        return Err((StatusCode::CONFLICT, format!("{path} already exists")));
+    }
+    let pr = gh(&record.checkout, &["pr", "view", &req.number.to_string(), "--json", "title"]).await?;
+    let source = pr_stub_yaml(&record.settings.release, req.number, pr["title"].as_str().unwrap_or_default());
+    state.db.write(|tx| plans::put(tx, &state.project, &path, &source, "+ PR")).map_err(bad)?;
+    tracing::info!(path, "drafted PR plan");
     Ok(Json(json!({ "path": path })))
 }
 

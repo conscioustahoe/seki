@@ -207,3 +207,6 @@ pre.raw { margin: 0; padding: 12px 14px; background: var(--paper-2); border-radi
 .stage-detail { background: var(--paper-2); border: 0.5px solid var(--line); border-radius: 12px; padding: 4px 0 2px; }
 .stage-detail-h { padding: 10px 14px 8px; font-weight: 500; }
 .caps-fold summary { cursor: pointer; font-size: 12px; margin-top: 4px; }
+.settings-text { width: 100%; min-height: 60vh; margin: 8px 0 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); font: 12.5px/1.5 var(--mono); resize: vertical; tab-size: 2; }
+.settings-text:focus { outline: none; border-color: var(--ai); }
+#steps > .row { display: flex; gap: 12px; align-items: center; }

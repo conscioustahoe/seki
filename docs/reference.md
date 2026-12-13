@@ -4,7 +4,7 @@ This is a reference for the current code: the flow language, secrets, gates, run
 
 ## Layout of a project
 
-Seki keeps each project in its database. `seki import <repo>` reads it once from the repo's `seki/` folder, and `seki export <project> <dir>` writes it back out in the same layout:
+Seki keeps each project in its database. `seki new <repo>` starts an empty one, named after the repo's folder; fill in its settings on the UI's settings page, and draft plans with `+ PR` and `+ release`. `seki import <repo>` reads it once from the repo's `seki/` folder, and `seki export <project> <dir>` writes it back out in the same layout:
 
 ```
 seki/
@@ -14,7 +14,7 @@ seki/
   common/*.yaml       checks every release and PR shares, e.g. health
 ```
 
-`seki plan put <project> <path>` stores a new version of a plan from stdin, once it compiles for every environment; `seki project put <project>` does the same for project.yaml. Every version is kept.
+`seki plan put <project> <path>` stores a new version of a plan from stdin, once it compiles for every environment; `seki project put <project>`, or the settings page, does the same for project.yaml. Every version is kept.
 
 **+ release** in the sidebar drafts `releases/<tag>` from `gh release view`, following the project's `release` template:
 

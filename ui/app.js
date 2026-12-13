@@ -123,9 +123,40 @@ function render() {
   $("#env").innerHTML = (S.project?.environments || []).map((e) => `<option ${e.name === S.env ? "selected" : ""}>${esc(e.name)}</option>`).join("");
   $("#env").disabled = S.running;
   $("#resources").classList.toggle("on", S.view === "resources");
+  $("#settings").classList.toggle("on", S.view === "settings");
   renderFlows();
   if (S.view === "resources") renderResources();
+  else if (S.view === "settings") renderSettings();
   else renderSteps();
+}
+
+// ---------- settings ----------
+
+// The project's settings as YAML. What is typed stays in S.settings until saved, so a re-render
+// (e.g. when the window gets focus) keeps it.
+async function openSettings() {
+  S.view = "settings";
+  const res = await fetch("/api/settings");
+  S.settings = { text: await res.text(), error: res.ok ? "" : "could not read the settings", saved: "" };
+  render();
+}
+
+function renderSettings() {
+  const st = S.settings || { text: "" };
+  $("#steps").innerHTML = `<div class="title-row"><h2>Settings</h2><span class="mono quiet">${esc(S.project?.name)}</span></div>
+    <p class="quiet">Environments, logins, the release template and resource names, as YAML. Saving checks every plan still compiles; nothing is saved if one does not. See docs/reference.md for each setting.</p>
+    <textarea id="settings-text" class="settings-text" spellcheck="false">${esc(st.text)}</textarea>
+    ${st.error ? `<div class="err">${esc(st.error)}</div>` : ""}
+    <div class="row"><button class="btn primary small" data-act="save-settings">Save</button><span class="quiet small">${esc(st.saved || "")}</span></div>`;
+}
+
+async function saveSettings() {
+  const text = $("#settings-text").value;
+  const res = await fetch("/api/settings", { method: "PUT", headers: { "content-type": "text/plain" }, body: text });
+  const msg = await res.text();
+  S.settings = { text, error: res.ok ? "" : msg, saved: res.ok ? msg : "" };
+  if (res.ok) await loadProject();
+  else render();
 }
 
 // ---------- resources ----------
@@ -173,26 +204,43 @@ function resourceHTML(r, have, asked) {
     ${r.note ? `<div class="quiet small">${esc(r.note)}</div>` : ""}</div>`;
 }
 
-// Drafting a release: a tag (or nothing for the latest), then seki asks gh and writes the plan.
-const addFormHTML = () => `<div class="add-form">
-  <input id="add-tag" placeholder="tag, e.g. v0.0.216" autocomplete="off" ${S.adding === "busy" ? "disabled" : ""}>
-  <div class="hint">Leave empty for the latest release on GitHub.</div>
-  ${S.addError ? `<div class="err">${esc(S.addError)}</div>` : ""}
-  <div class="row"><button class="btn soft" data-act="draft" ${S.adding === "busy" ? "disabled" : ""}>${S.adding === "busy" ? "drafting…" : "draft plan"}</button>
-    <button class="link" data-act="add-cancel">cancel</button></div></div>`;
+// Drafting a plan from GitHub: a release from its tag (empty for the latest), or a PR from its number.
+// seki asks gh and writes the plan. S.adding is the group whose form is open.
+const ADD = {
+  releases: { placeholder: "tag, e.g. v0.0.216", hint: "Leave empty for the latest release on GitHub.", url: "/api/releases", body: (v) => ({ tag: v }) },
+  prs: { placeholder: "PR number, e.g. 2051", hint: "The PR's title comes from GitHub.", url: "/api/prs", body: (v) => ({ number: Number(v) }) },
+};
 
-async function draftRelease() {
-  const tag = $("#add-tag").value.trim();
-  Object.assign(S, { adding: "busy", addError: "" });
+const addFormHTML = () => {
+  const form = ADD[S.adding];
+  return `<div class="add-form">
+  <input id="add-input" placeholder="${form.placeholder}" autocomplete="off" ${S.addBusy ? "disabled" : ""}>
+  <div class="hint">${form.hint}</div>
+  ${S.addError ? `<div class="err">${esc(S.addError)}</div>` : ""}
+  <div class="row"><button class="btn soft" data-act="draft" ${S.addBusy ? "disabled" : ""}>${S.addBusy ? "drafting…" : "draft plan"}</button>
+    <button class="link" data-act="add-cancel">cancel</button></div></div>`;
+};
+
+function openAdd(kind) {
+  Object.assign(S, { adding: S.adding === kind ? false : kind, addError: "" });
   renderFlows();
-  const res = await fetch("/api/releases", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ tag }) });
+  $("#add-input")?.focus();
+}
+
+async function draftPlan() {
+  const value = $("#add-input").value.trim();
+  const form = ADD[S.adding];
+  Object.assign(S, { addBusy: true, addError: "" });
+  renderFlows();
+  const res = await fetch(form.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(form.body(value)) });
+  S.addBusy = false;
   if (!res.ok) {
-    Object.assign(S, { adding: true, addError: await res.text() });
+    S.addError = await res.text();
     renderFlows();
-    $("#add-tag").value = tag;
+    $("#add-input").value = value;
     return;
   }
-  Object.assign(S, { adding: false, addError: "", path: (await res.json()).path });
+  Object.assign(S, { adding: false, addError: "", view: "flow", path: (await res.json()).path });
   await loadProject();
 }
 
@@ -205,14 +253,15 @@ function renderFlows() {
       ? `<div class="tag-row" data-act="fold">${title}<span class="caret">${folded ? "▸" : "▾"}</span><span class="quiet">${flows.length}</span></div>`
       : `<div class="tag-row">${title}<span class="spacer"></span>${extra}</div>`;
     if (folded) return head;
-    const form = kind === "releases" && S.adding ? addFormHTML() : "";
+    const form = kind === S.adding ? addFormHTML() : "";
     const rows = flows.map((f) => `
       <div class="flow-row ${f.path === S.path ? "sel" : ""} ${f.error ? "broken" : ""}" data-act="flow" data-path="${esc(f.path)}" title="${esc(f.error || f.path)}">
         <span class="n">${f.error ? "broken" : `${f.steps} step${f.steps === 1 ? "" : "s"}`}</span><span class="name">${esc(f.name)}</span>${lastRunDot(f.path)}</div>`).join("");
     return head + form + (rows || '<div class="quiet flow-row">none</div>');
   };
-  const add = `<button class="link add" data-act="add-release" title="draft a release plan from GitHub">+ release</button>`;
-  $("#flows").innerHTML = group("releases", "Releases", false, add) + group("prs", "Pull requests") + group("common", "Common", true);
+  const add = (kind, word, what) => `<button class="link add" data-act="add" data-kind="${kind}" title="draft a ${what} plan from GitHub">+ ${word}</button>`;
+  $("#flows").innerHTML = group("releases", "Releases", false, add("releases", "release", "release"))
+    + group("prs", "Pull requests", false, add("prs", "PR", "pull request")) + group("common", "Common", true);
 }
 
 // How the flow's newest run on the chosen environment went.
@@ -338,9 +387,16 @@ function shownStage(list) {
   return ["waiting", "fail", "running"].map((st) => list.find((x) => stageState(x) === st)).find(Boolean) || list[0];
 }
 
+// What to do next when no flow is shown: add an environment, then a plan, then pick one.
+function emptyText() {
+  if (!S.project?.environments.length) return `No environments yet. Add one on the <button class="link" data-act="settings">settings</button> page.`;
+  if (!S.project.flows.length) return "No plans yet. Draft one with + release or + PR.";
+  return "pick a flow";
+}
+
 function renderSteps() {
   const f = S.flow;
-  if (!f) { $("#steps").innerHTML = S.error ? `<div class="err">${esc(S.error)}</div>` : `<div class="empty">pick a flow</div>`; return; }
+  if (!f) { $("#steps").innerHTML = S.error ? `<div class="err">${esc(S.error)}</div>` : `<div class="empty">${emptyText()}</div>`; return; }
   const sum = runSumHTML();
   const list = stages(f);
   const board = list.length > 1;
@@ -486,6 +542,8 @@ document.addEventListener("click", async (e) => {
   const act = el.dataset.act;
   if (act === "flow" && !S.running) { Object.assign(S, { view: "flow", path: el.dataset.path, stage: null }); await loadFlow(); }
   if (act === "resources") { S.view = S.view === "resources" ? "flow" : "resources"; render(); }
+  if (act === "settings") { if (S.view === "settings") { S.view = "flow"; render(); } else await openSettings(); }
+  if (act === "save-settings") await saveSettings();
   if (act === "copy") {
     e.stopPropagation();
     await navigator.clipboard.writeText(el.dataset.text);
@@ -496,9 +554,9 @@ document.addEventListener("click", async (e) => {
   if (act === "resume") { e.stopPropagation(); return run(null, S.run.id); }
   if (act === "stage") { S.stage = el.dataset.key; S.follow = false; S.sel = -1; render(); }
   if (act === "step") { S.sel = S.sel === +el.dataset.i ? -1 : +el.dataset.i; render(); }
-  if (act === "add-release") { Object.assign(S, { adding: !S.adding, addError: "" }); renderFlows(); $("#add-tag")?.focus(); }
+  if (act === "add") openAdd(el.dataset.kind);
   if (act === "add-cancel") { Object.assign(S, { adding: false, addError: "" }); renderFlows(); }
-  if (act === "draft") await draftRelease();
+  if (act === "draft") await draftPlan();
   if (act === "fold") { S.commonFolded = !S.commonFolded; renderFlows(); }
   if (act === "decide") {
     e.stopPropagation();
@@ -514,10 +572,11 @@ document.addEventListener("toggle", (e) => {
 }, true);
 document.addEventListener("input", (e) => {
   if (e.target.dataset.ask) answers()[e.target.dataset.ask] = e.target.value;
+  if (e.target.id === "settings-text") S.settings.text = e.target.value;
 });
 document.addEventListener("keydown", (e) => {
-  if (e.target.id === "add-tag" && e.key === "Enter") draftRelease();
-  if (e.target.id === "add-tag" && e.key === "Escape") { S.adding = false; renderFlows(); }
+  if (e.target.id === "add-input" && e.key === "Enter") draftPlan();
+  if (e.target.id === "add-input" && e.key === "Escape") { S.adding = false; renderFlows(); }
 });
 $("#env").addEventListener("change", async (e) => { S.env = e.target.value; await loadProject(); });
 document.addEventListener("change", async (e) => {

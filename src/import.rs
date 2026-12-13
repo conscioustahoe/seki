@@ -33,6 +33,16 @@ pub struct ImportedRuns {
 
 const AUTHOR: &str = "import";
 
+/// Start an empty project for the repo checked out at repo, named after its folder: no plans, and
+/// settings with only its name, to fill in from the settings page.
+pub fn new_project(db: &Db, repo: &Path) -> Result<ProjectRecord, String> {
+    let checkout = repo.canonicalize().map_err(|e| format!("{}: {e}", repo.display()))?;
+    let name = checkout.file_name().map(|n| n.to_string_lossy().to_string()).ok_or(format!("{}: no folder name", checkout.display()))?;
+    let record = ProjectRecord { settings: Project::named(&name), repo: github_repo(&checkout), checkout, guide: None };
+    db.write(|tx| projects::create(tx, &record))?;
+    Ok(record)
+}
+
 pub fn import(db: &Db, repo: &Path) -> Result<Imported, String> {
     let settings = Project::load(repo)?;
     let checkout = repo.canonicalize().map_err(|e| format!("{}: {e}", repo.display()))?;
@@ -162,6 +172,18 @@ mod tests {
     use super::*;
     use crate::db::tests::db;
     use crate::project::tests::{project, PROJECT};
+
+    #[test]
+    fn starts_an_empty_project_named_after_its_folder() {
+        let repo = std::env::temp_dir().join(format!("seki-new-{}", uuid::Uuid::new_v4())).join("shop");
+        std::fs::create_dir_all(&repo).unwrap();
+        let db = db();
+        let record = new_project(&db, &repo).unwrap();
+        assert_eq!(record.name(), "shop");
+        assert!(record.settings.environments.is_empty());
+        assert!(db.read(|tx| plans::heads(tx, "shop")).unwrap().is_empty());
+        assert!(new_project(&db, &repo).unwrap_err().contains("already exists"));
+    }
 
     #[test]
     fn parses_github_remotes() {

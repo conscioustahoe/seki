@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::db::Db;
-use crate::import::{export, import, import_runs, run_files_dir};
+use crate::import::{export, import, import_runs, new_project, run_files_dir};
 use crate::plans::{self, Version};
 use crate::project::Project;
 use crate::projects::{self, ProjectRecord};
 use crate::runs;
 
 const USAGE: &str = "usage:
+  seki new <repo>                               start an empty project for a repo checkout
   seki serve <project>                          serve the UI for a project
   seki import <repo>                            bring a repo's seki/ folder and runs into the database
   seki projects                                 list projects
@@ -33,6 +34,7 @@ The database is $SEKI_DB, else ~/.local/share/seki/seki.redb.";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum Command {
+    New { repo: PathBuf },
     Import { repo: PathBuf },
     Projects,
     ProjectGet { project: String },
@@ -62,6 +64,7 @@ fn parse(args: &[String]) -> Result<Option<Command>, String> {
     let (s, abs) = (|x: &str| x.to_string(), absolute);
     let command = match args.as_slice() {
         ["help" | "--help" | "-h"] => return Ok(None),
+        ["new", repo] => Command::New { repo: abs(repo)? },
         ["import", repo] => Command::Import { repo: abs(repo)? },
         ["projects"] => Command::Projects,
         ["project", "get", project] => Command::ProjectGet { project: s(project) },
@@ -84,6 +87,7 @@ fn parse(args: &[String]) -> Result<Option<Command>, String> {
 /// Run a command against an open database.
 pub fn execute(db: &Db, command: Command) -> Result<String, String> {
     match command {
+        Command::New { repo } => cmd_new(db, &repo),
         Command::Import { repo } => cmd_import(db, &repo),
         Command::Projects => cmd_projects(db),
         Command::ProjectGet { project } => cmd_project_get(db, &project),
@@ -141,6 +145,13 @@ fn stdin() -> Result<String, String> {
     Ok(text)
 }
 
+fn cmd_new(db: &Db, repo: &Path) -> Result<String, String> {
+    let record = new_project(db, repo)?;
+    let name = record.name();
+    let on_github = record.repo.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
+    Ok(format!("started {name}{on_github} in {}. Run `seki serve {name}` and fill in its settings page.", db.path.display()))
+}
+
 fn cmd_import(db: &Db, repo: &Path) -> Result<String, String> {
     let plans = import(db, repo)?;
     let runs = import_runs(db, &plans.project, &run_files_dir(&plans.project))?;
@@ -177,7 +188,7 @@ fn cmd_project_get(db: &Db, project: &str) -> Result<String, String> {
 }
 
 fn cmd_project_put(db: &Db, project: &str, settings: &str) -> Result<String, String> {
-    let settings: Project = serde_yaml::from_str(settings).map_err(|e| format!("project.yaml: {e}"))?;
+    let settings: Project = serde_yaml::from_str(settings).map_err(|e| format!("settings: {e}"))?;
     if settings.name != project {
         return Err(format!("the settings are for `{}`, not `{project}`", settings.name));
     }

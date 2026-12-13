@@ -35,8 +35,17 @@ pub fn save(tx: &WriteTransaction, record: &ProjectRecord) -> Result<(), String>
     db::put(tx, PROJECTS, record.name(), record)
 }
 
+/// Save a new project. One with its name already there is left as it is.
+pub fn create(tx: &WriteTransaction, record: &ProjectRecord) -> Result<(), String> {
+    if db::get::<ProjectRecord>(tx, PROJECTS, record.name())?.is_some() {
+        return Err(format!("project `{}` already exists", record.name()));
+    }
+    save(tx, record)
+}
+
 pub fn load(tx: &(impl Tx + ?Sized), name: &str) -> Result<ProjectRecord, String> {
-    db::get(tx, PROJECTS, name)?.ok_or(format!("no project `{name}`: add it with `seki import <repo>`"))
+    db::get(tx, PROJECTS, name)?
+        .ok_or(format!("no project `{name}`: start one with `seki new <repo>`, or bring one in with `seki import <repo>`"))
 }
 
 pub fn list(tx: &(impl Tx + ?Sized)) -> Result<Vec<ProjectRecord>, String> {
