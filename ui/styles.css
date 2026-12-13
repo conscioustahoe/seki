@@ -238,6 +238,8 @@ input.line.key { min-width: 140px; font-family: var(--mono); }
 .chip.missing { color: var(--shu); }
 .chip.asked { color: var(--kincha); }
 .secret-row .chip { min-width: 54px; margin-right: 0; }
+.secret-row > .mono { min-width: 150px; }
+.secret-row input.line { flex: 1; min-width: 160px; }
 .checks { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
 .check { display: flex; gap: 8px; align-items: baseline; font-size: 12.5px; }
 .check b { min-width: 110px; font-weight: 500; }

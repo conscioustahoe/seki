@@ -62,7 +62,7 @@ async fn database(env: &Env, secrets: &Secrets, checkout: &Path) -> Check {
     let exec = Executor::new(env.clone(), secrets.clone(), HttpSettings::default(), checkout.to_path_buf());
     match exec.sql("select 1 as ok", &Vars::new()).await {
         Ok(_) => check("Database", State::Ok, "the database command connects"),
-        Err(e) => check("Database", State::Fail, format!("{e}. Check the database command above.")),
+        Err(e) => check("Database", State::Fail, format!("the database command failed: {}. Is the database up, and is the command right?", e.trim_start_matches("psql: "))),
     }
 }
 
