@@ -1,0 +1,3 @@
+# Seki keeps wide, dense lines: one idea per line where it fits.
+max_width = 140
+use_small_heuristics = "Max"

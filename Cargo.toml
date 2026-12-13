@@ -1,0 +1,22 @@
+[package]
+name = "seki"
+version = "0.1.0"
+edition = "2021"
+description = "Local release-check runner"
+publish = false
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+futures = "0.3"
+redb = "5.0.1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+sha2 = "0.11.3"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs", "set-header"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }

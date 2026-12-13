@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 330" width="1100" height="330" role="img" aria-label="Plan lifecycle: Claude writes plan source, seki compiles it into an immutable version or returns errors, a person reviews that version in a brief, and the approved run goes through to the end, recorded in a journal. A change after review sends only the difference back for review.">
+<style>
+svg{--bg:#ffffff;--teal:#0d7680;--claret:#990f3d;color:#1a1817}
+@media (prefers-color-scheme: dark){svg{--bg:#0d1117;--teal:#4fb8c0;--claret:#ff7aa2;color:#e6edf3}}
+</style>
+<rect x="0" y="0" width="1100" height="330" rx="12" style="fill:var(--bg)"/>
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<marker id="art" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" style="fill:var(--teal)"/></marker>
+</defs>
+<g font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif" fill="currentColor" font-size="13">
+<!-- nodes -->
+<g fill="none" stroke="currentColor" stroke-width="1.5">
+<rect x="20" y="70" width="170" height="96" rx="10"/>
+<rect x="250" y="70" width="190" height="96" rx="10" style="stroke:var(--teal)" stroke-width="2.5"/>
+<rect x="500" y="70" width="170" height="96" rx="10" style="stroke:var(--teal)" stroke-width="2.5"/>
+<rect x="730" y="70" width="170" height="96" rx="10"/>
+<rect x="955" y="70" width="125" height="96" rx="10" style="stroke:var(--claret)" stroke-width="2.5"/>
+</g>
+<text x="105" y="104" text-anchor="middle" font-weight="800" font-size="15">Claude</text>
+<text x="105" y="126" text-anchor="middle">writes plan source</text>
+<text x="105" y="145" text-anchor="middle">(YAML, from PRs)</text>
+<text x="345" y="104" text-anchor="middle" font-weight="800" font-size="15">Compile + lint</text>
+<text x="345" y="126" text-anchor="middle">expand, check every</text>
+<text x="345" y="145" text-anchor="middle">step can run alone</text>
+<text x="585" y="104" text-anchor="middle" font-weight="800" font-size="15">Plan version</text>
+<text x="585" y="126" text-anchor="middle">immutable, hashed</text>
+<text x="585" y="145" text-anchor="middle">e.g. a3f9c1</text>
+<text x="815" y="104" text-anchor="middle" font-weight="800" font-size="15">Person reviews</text>
+<text x="815" y="126" text-anchor="middle">the brief, once</text>
+<text x="815" y="145" text-anchor="middle">per version + env</text>
+<text x="1017" y="104" text-anchor="middle" font-weight="800" font-size="15">Run</text>
+<text x="1017" y="126" text-anchor="middle">preflight, then</text>
+<text x="1017" y="145" text-anchor="middle">to the end</text>
+<!-- forward arrows -->
+<g stroke="currentColor" stroke-width="1.5" fill="none" marker-end="url(#ar)">
+<line x1="190" y1="104" x2="246" y2="104"/>
+<line x1="440" y1="118" x2="496" y2="118"/>
+<line x1="670" y1="118" x2="726" y2="118"/>
+<line x1="900" y1="118" x2="951" y2="118"/>
+</g>
+<text x="218" y="94" text-anchor="middle" font-size="12">put</text>
+<text x="468" y="108" text-anchor="middle" font-size="12">store</text>
+<text x="698" y="108" text-anchor="middle" font-size="12">brief</text>
+<text x="926" y="108" text-anchor="middle" font-size="12">approve</text>
+<!-- error loop -->
+<path d="M300 166 C300 220 120 220 105 170" style="stroke:var(--claret)" stroke-width="1.5" fill="none" marker-end="url(#ar)"/>
+<text x="205" y="228" text-anchor="middle" font-size="12" style="fill:var(--claret)">errors: step, field, fix</text>
+<!-- change loop -->
+<path d="M815 70 C815 18 600 18 585 66" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#ar)"/>
+<text x="700" y="22" text-anchor="middle" font-size="12">edited after review: show only the diff</text>
+<!-- db -->
+<g style="stroke:var(--teal)" stroke-width="2" fill="none">
+<path d="M330 262 v40 a225 14 0 0 0 450 0 v-40"/>
+<ellipse cx="555" cy="262" rx="225" ry="14"/>
+</g>
+<text x="555" y="296" text-anchor="middle" font-weight="800" style="fill:var(--teal)">seki.redb: projects · envs · plan versions · reviews · run journals</text>
+<g style="stroke:var(--teal)" stroke-width="1.3" fill="none" stroke-dasharray="3 4" marker-end="url(#art)">
+<line x1="585" y1="166" x2="585" y2="244"/>
+<line x1="815" y1="166" x2="740" y2="248"/>
+<path d="M1017 166 C1017 230 880 262 784 270"/>
+</g>
+<text x="1000" y="236" text-anchor="end" font-size="12" style="fill:var(--teal)">appends each step, before it acts</text>
+</g>
+</svg>
