@@ -32,7 +32,7 @@ use crate::projects::{self, ProjectRecord};
 use crate::release::{pr_numbers, pr_stub_yaml, release_yaml};
 use crate::run::{self, Run, Runner, Selection, Status, StepResult};
 use crate::secrets::{load_secrets, secrets_path, set_secret, with_answers, Secrets};
-use crate::setup::{check_env, check_github};
+use crate::setup::{check_env, check_github, psql_commands};
 use crate::store::{RunEntry, RunStore, RunSummary};
 use crate::template::Vars;
 
@@ -107,6 +107,7 @@ pub async fn serve(project: Option<&str>) -> Result<(), String> {
     let app = Router::new()
         .route("/api/setup", get(inspect_checkout).post(start_project))
         .route("/api/machine", get(get_machine))
+        .route("/api/machine/psql", get(get_psql_commands))
         .route("/api/machine/{env}/secrets/{name}", put(put_secret))
         .route("/api/machine/{env}/database", put(put_database))
         .route("/api/checks", get(github_checks))
@@ -202,6 +203,11 @@ async fn get_machine(State(state): State<AppState>) -> Result<Json<Value>, ApiEr
         json!({ "env": env.name, "secrets": secrets, "file": path, "error": error, "database": env.database })
     });
     Ok(Json(Value::Array(envs.collect())))
+}
+
+/// The psql shortcuts this machine's shell has, by name, to offer as database commands.
+async fn get_psql_commands() -> Json<Vec<String>> {
+    Json(psql_commands().await)
 }
 
 /// Set a declared secret's value on this machine, or with an empty body remove it. The value is

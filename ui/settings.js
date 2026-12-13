@@ -62,6 +62,7 @@ async function openSettings(tab) {
 async function loadMachine() {
   const res = await fetch("/api/machine");
   S.settings.machine = res.ok ? await res.json() : [];
+  S.settings.psql ??= await fetch("/api/machine/psql").then((r) => r.json()).catch(() => []);
 }
 
 const TABS = [["project", "Project"], ["machine", "This machine"], ["yaml", "YAML"]];
@@ -318,12 +319,13 @@ function machineHTML() {
         <div class="help">Values go in <span class="mono">${esc(m.file)}</span> on this machine and are never shown again.</div>
         ${m.error ? `<div class="err">${esc(m.error)}</div>` : ""}</div>
       <div class="field"><span class="field-name">Database command</span>
-        <input class="line mono" data-database="${esc(m.env)}" value="${esc(m.database || "")}" placeholder="a command that runs psql and reads SQL on stdin">
+        <input class="line mono" list="psql-commands" data-database="${esc(m.env)}" value="${esc(m.database || "")}" placeholder="how you start psql in a terminal, e.g. psql -h localhost">
         <button class="btn soft small" data-act="set-database" data-env="${esc(m.env)}">Save</button>
-        <div class="help">For sql steps. Without one they are skipped on this environment.</div></div>
+        <div class="help">How you start psql for ${esc(m.env)} in a terminal: a command or one of your shell aliases${st.psql?.length ? ` (${st.psql.map(esc).join(", ")})` : ""}. Seki runs it through your shell and sets the flags it needs. Without one, sql steps are skipped here.</div></div>
       <div class="row"><button class="btn soft small" data-act="set-check" data-env="${esc(m.env)}">Check ${esc(m.env)}</button></div>${checksHTML(st.checks[m.env])}</section>`;
   }).join("");
-  return github + envs;
+  const options = (st.psql || []).map((n) => `<option value="${esc(n)}">`).join("");
+  return `${github}${envs}<datalist id="psql-commands">${options}</datalist>`;
 }
 
 async function putMachine(url, body) {

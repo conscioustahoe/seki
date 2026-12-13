@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::auth::HttpSettings;
-use crate::exec::Executor;
+use crate::exec::{user_shell, Executor};
 use crate::project::Env;
 use crate::secrets::Secrets;
 use crate::template::Vars;
@@ -62,8 +62,24 @@ async fn database(env: &Env, secrets: &Secrets, checkout: &Path) -> Check {
     let exec = Executor::new(env.clone(), secrets.clone(), HttpSettings::default(), checkout.to_path_buf());
     match exec.sql("select 1 as ok", &Vars::new()).await {
         Ok(_) => check("Database", State::Ok, "the database command connects"),
-        Err(e) => check("Database", State::Fail, format!("the database command failed: {}. Is the database up, and is the command right?", e.trim_start_matches("psql: "))),
+        Err(e) => check(
+            "Database",
+            State::Fail,
+            format!("the database command failed: {}. Is the database up, and is the command right?", e.trim_start_matches("psql: ")),
+        ),
     }
+}
+
+/// The names of the person's shell aliases that start psql, e.g. `psql-local`, to offer as
+/// database commands. Only names: their values can hold passwords and are dropped here.
+pub async fn psql_commands() -> Vec<String> {
+    let Ok(out) = user_shell("alias").stdin(std::process::Stdio::null()).output().await else { return vec![] };
+    alias_names(&String::from_utf8_lossy(&out.stdout)).into_iter().filter(|n| n.contains("psql")).collect()
+}
+
+/// Alias names from `alias` output, as zsh (`name=value`) or bash (`alias name='value'`) prints it.
+fn alias_names(listing: &str) -> Vec<String> {
+    listing.lines().filter_map(|l| l.trim_start_matches("alias ").split_once('=')).map(|(name, _)| name.trim().to_string()).collect()
 }
 
 /// gh is signed in and can see the project's repo, for + PR, + release and workflow steps.
@@ -96,6 +112,12 @@ async fn gh(dir: &Path, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alias_names_from_zsh_and_bash() {
+        assert_eq!(alias_names("psql-a='PGPASSWORD=x psql'\nll='ls -l'\n"), ["psql-a", "ll"]);
+        assert_eq!(alias_names("alias psql-b='psql -h h'\n"), ["psql-b"]);
+    }
 
     #[test]
     fn secrets_asked_at_run_need_not_be_set() {

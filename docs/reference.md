@@ -49,7 +49,7 @@ Each environment declares the secrets its runs need, by name, so everyone sees t
 
 Values are set per machine on the settings page's **This machine** tab, which shows each one as set, missing or asked. They go in `~/.config/seki/.env.<env>` (`KEY=VALUE`, mode 600) and are never sent back to the page; seki refuses a file others can read. A resource's `secrets` must be among its environment's.
 
-Each environment's database command is also this machine's, in `~/.config/seki/machine.yaml`: a command that runs psql and reads SQL on stdin, e.g. `docker exec -i <db> psql -At`. **Check** on the same tab tries the API, the secrets and the database command, and once for the project, that `gh` is signed in and sees the repo.
+Each environment's database command is also this machine's, in `~/.config/seki/machine.yaml`: how you start psql for it in a terminal, e.g. `psql -h localhost -U app` or a shell alias like `psql-staging`. Seki runs it through your interactive shell, so aliases work, sends the SQL on stdin, and sets the psql options it needs itself. The box suggests your shell's psql aliases by name. The command must work without a terminal: `docker exec -i`, not `-it`. **Check** on the same tab tries the API, the secrets and the database command, and once for the project, that `gh` is signed in and sees the repo.
 
 Flows name secrets as `${NAME}` and never hold values. Known names:
 

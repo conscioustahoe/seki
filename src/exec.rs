@@ -150,8 +150,8 @@ impl Executor {
         Ok(json!({ "command": command, "exit_code": out.status.code(), "output": tail(&plain_text(&raw), 60) }))
     }
 
-    /// The query runs through the environment's own psql command, e.g. `docker exec -i <db> psql`,
-    /// inside a read-only transaction. Rows come back as one JSON array so any column type reads the same.
+    /// The query runs through this machine's database command for the environment, as typed in a
+    /// terminal (e.g. a shell alias), inside a read-only transaction. Rows come back as one JSON array so any column type reads the same.
     pub async fn sql(&self, query: &str, vars: &Vars) -> Result<Value, String> {
         use std::process::Stdio;
         let psql = self
@@ -161,11 +161,10 @@ impl Executor {
             .ok_or(format!("no database command for {} on this machine: set it on the settings page", self.env.name))?;
         let query = fill(query, vars, &Secrets::new())?;
         let script = format!(
-            "begin read only;\nselect coalesce(json_agg(t), '[]')::text from ({}) t;\nrollback;\n",
+            "{PSQL_SETTINGS}begin read only;\nselect coalesce(json_agg(t), '[]')::text from ({}) t;\nrollback;\n",
             query.trim().trim_end_matches(';')
         );
-        let mut child = tokio::process::Command::new("sh")
-            .args(["-c", psql])
+        let mut child = user_shell(psql)
             .current_dir(&self.repo)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -264,6 +263,18 @@ fn tail(text: &str, n: usize) -> String {
 
 /// The JSON array psql printed, which may span several lines: json_agg puts a line break between rows.
 /// None when there is no array.
+/// What seki needs from psql, set from the script so the database command can be however a person
+/// starts psql in a terminal, with no flags: quiet, bare rows, and stop at the first error.
+const PSQL_SETTINGS: &str = "\\set QUIET 1\n\\pset format unaligned\n\\pset tuples_only on\n\\set ON_ERROR_STOP 1\n";
+
+/// command run as the person's own interactive shell would, so their aliases and functions work.
+pub fn user_shell(command: &str) -> tokio::process::Command {
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.args(["-i", "-c", command]);
+    cmd
+}
+
 fn parse_rows(stdout: &str) -> Option<Result<Value, String>> {
     let start = stdout.lines().find(|l| l.starts_with('['))?;
     let offset = start.as_ptr() as usize - stdout.as_ptr() as usize;
