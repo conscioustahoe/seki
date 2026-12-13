@@ -8,6 +8,8 @@ Claude writes a plan; seki checks that every step can run without anyone decidin
 - **Review once, run through.** Per-write gates go away. A person reviews the exact plan version once, in a plain-language brief, and the run doesn't stop.
 - **Runs are a journal.** Seki records each step before it acts. A crash, a restart or a failure always resumes the same way, never twice for the same write.
 
+**Where it stands, 13 Dec:** phases 1–3 are built: plans and runs in the database, nothing service-specific in seki, and setup and settings in the UI. Next is phase 4, the journal.
+
 ![Plan lifecycle](seki-plans-lifecycle.svg)
 
 *Seki's path is teal and the one place that changes environments is claret. Only a frozen, reviewed version can run. If anything changes after review, only the difference goes back to the person.*
@@ -33,7 +35,7 @@ Seki splits the work cleanly: a language model writes the plan, and seki carries
 ### Non-goals
 
 - A language model inside seki. Seki stays fully deterministic; Claude only talks to it through its CLI and API.
-- Detailed design of setup, connection checks and packaging. They are listed in the plan (phases 5–8) and get designed when they come up.
+- Detailed design of connections, post-deploy checks, drafting and packaging. They are listed in the plan (phases 6–9) and get designed when they come up.
 - A hosted, multi-user seki. One person, one machine, one database file.
 
 ## Plan lifecycle
@@ -169,7 +171,7 @@ An approval names the compiled plan's hash, the environment's config hash, the c
 | `meta` | name | schema version, created |
 | `profiles` | name | GitHub login, chosen envs, notification settings |
 | `projects` | slug | repo, local checkout, settings (project.yaml: environments, API key header, release flags), drafting guide (was `seki/CLAUDE.md`) |
-| `envs` | (project, env) | phase 6, when environments get connections. Until then they live in the project's settings: base URL, protected, vars, ask, resources |
+| `envs` | (project, env) | phase 6, when environments get connections. Until then they live in the project's settings: base URL, protected, gates, vars, declared secrets, resources |
 | `connections` | id | kind (postgres · kube · temporal · aws · docker), settings, secret names |
 | `plans` | (project, path) | head version, kind (release · pr · check), tag or PR number, updated |
 | `versions` | version id | project, path, source YAML, parent, check versions used, author, created |
@@ -210,6 +212,8 @@ Claude can start runs on unprotected environments when the user asks. Only a per
 ### Secrets: seki's built-in store
 
 **Decision:** seki sets this up itself, and you set up nothing. On first run it creates a random key and keeps it on this Mac only: in the Secure Enclave, or as a keychain item marked this-device-only. Neither ever syncs to iCloud or other devices, and neither is restored from a backup. Secrets are stored in a `secrets` table, encrypted under that key (XChaCha20-Poly1305). You paste each secret once in seki's settings. There is one key, so there is one keychain prompt, not one per secret each time `cargo build` changes the binary. Secrets asked for per run are never stored. This replaces `~/.config/seki/.env.*`, which import reads once.
+
+Until this lands (phase 6), the settings page's **This machine** tab sets each declared secret in `~/.config/seki/.env.<env>` (mode 600) and never shows a value again.
 
 ## Seki stays generic
 
@@ -330,7 +334,7 @@ Setup has three layers, plus the tools seki relies on:
 | **Connections beyond the basics.** Phase 3 gives settings, declared secrets and checks for the API, database command and `gh`. This adds Temporal, Kubernetes and GitHub Actions connections to the same page. | Every connection an environment uses can be set and tested in the UI. | backlog |
 | **Postgres connection profiles.** They replace the psql aliases. Seki stores host, port, database and user, keeps the password with the other secrets, and runs psql itself. It can import an existing alias read-only, never edits `~/.zshrc`, and the UI helps create a profile when none exists. | `sql` steps on staging and prod run with no alias. | idea: Postgres profiles |
 | **Read-only Postgres user for `sql` steps.** The staging and prod profiles connect as a read-only role, on top of the read-only transaction seki already uses. | A write in a `sql` step is refused by the database itself. | backlog |
-| **User profile and first-run setup.** Fully deterministic, with no language model. Pick environments (e.g. local, staging, prod). Check that `gh` is signed in and can dispatch workflows on the service repo. Then check each environment: Postgres (psql and a connection); Kubernetes, reading kubeconfig the way kubectl does (each file in `$KUBECONFIG`, else `~/.kube/config`) and checking that the context reaches the cluster; Temporal address and namespace; cloud credentials; the Docker daemon for local; the API base URL and its login. | A fresh install reaches a working environment without editing files, and `seki check <env>` says what fails and how to fix it. | idea: profiles and setup |
+| **Deeper setup checks.** Phase 3 checks the API, declared secrets, the database command and the `gh` sign-in. This adds, still with no language model: that `gh` can dispatch workflows on the service repo; Kubernetes, reading kubeconfig the way kubectl does (each file in `$KUBECONFIG`, else `~/.kube/config`) and checking that the context reaches the cluster; Temporal address and namespace; cloud credentials; the Docker daemon for local; the API's login. | `seki check <env>` says what fails and how to fix it, from the CLI as well as the UI. | idea: profiles and setup |
 | **Secrets store.** Seki's built-in store (see Secrets): a key on this Mac only, secrets encrypted in the database, the env files imported once. | No plaintext secret file is needed, and nothing syncs off the Mac. | idea: local storage |
 
 ### Phase 7: Post-deploy checks
