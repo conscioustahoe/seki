@@ -6,8 +6,37 @@ use std::path::{Path, PathBuf};
 pub type Secrets = BTreeMap<String, String>;
 
 pub fn secrets_path(env: &str) -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config/seki").join(format!(".env.{env}"))
+    crate::machine::config_dir().join(format!(".env.{env}"))
+}
+
+/// Set name's value in the file at path, or with None remove it. Other lines stay as they are.
+/// The file is created private, and kept private.
+pub fn set_secret(path: &Path, name: &str, value: Option<&str>) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if name.is_empty() || name.contains(['=', '\n']) {
+        return Err(format!("`{name}` is not a secret name"));
+    }
+    let value = value.map(str::trim).filter(|v| !v.is_empty());
+    if value.is_some_and(|v| v.contains('\n')) {
+        return Err(format!("{name}: a secret is one line"));
+    }
+    load_secrets(path)?;
+    let old = std::fs::read_to_string(path).unwrap_or_default();
+    let is_name = |line: &str| line.split_once('=').is_some_and(|(k, _)| k.trim() == name);
+    let mut lines: Vec<String> = old.lines().filter(|l| !is_name(l)).map(String::from).collect();
+    lines.extend(value.map(|v| format!("{name}={v}")));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    file.write_all((lines.join("\n") + "\n").as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// KEY=VALUE lines. A missing file means no secrets. A file others can read is refused.
@@ -50,6 +79,20 @@ pub fn redact(text: &str, secrets: &Secrets) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_a_secret_keeps_the_rest_and_the_file_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("seki-env-{}", uuid::Uuid::new_v4()));
+        set_secret(&path, "A", Some("1")).unwrap();
+        std::fs::write(&path, "# note\nA=1\nB=2\n").unwrap();
+        set_secret(&path, "A", Some(" 3 ")).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# note\nB=2\nA=3\n");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        set_secret(&path, "B", None).unwrap();
+        assert_eq!(load_secrets(&path).unwrap(), Secrets::from([("A".into(), "3".into())]));
+        assert!(set_secret(&path, "C=D", Some("x")).is_err());
+    }
 
     #[test]
     fn secrets_file_must_be_private() {

@@ -180,7 +180,7 @@ impl Runner {
     /// A step this environment cannot do: SQL where it has no database command.
     fn unsupported(&self, index: usize) -> Option<Skip> {
         match self.run.flow.steps[index].kind {
-            Kind::Sql { .. } => self.exec.env.psql.is_none().then_some(Skip::NoDatabase),
+            Kind::Sql { .. } => self.exec.env.database.is_none().then_some(Skip::NoDatabase),
             Kind::Report(_) => self.run.results[..index].iter().any(|r| r.status == Status::Fail).then_some(Skip::RunFailed),
             _ => None,
         }
@@ -387,7 +387,7 @@ mod tests {
         let mut r = runner(f, vec![true; 2]);
         assert_eq!(r.why_not(0), Some(Skip::NoDatabase));
         assert_eq!(r.why_not(1), None);
-        r.exec.env.psql = Some("psql".into());
+        r.exec.env.database = Some("psql".into());
         assert_eq!(r.why_not(0), None);
     }
 

@@ -44,19 +44,22 @@ pub const NONE: &str = "none";
 
 /// A way to sign in, e.g. as a dashboard user. A pasted token is used when its secret is there;
 /// otherwise seki logs in.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
+    /// Use a token someone pastes, when its secret is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste: Option<Paste>,
+    /// Otherwise log in with this request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<Login>,
 }
 
 /// A token someone pasted as a secret, often one that expires, so it is checked before it is sent.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Paste {
+    /// The secret that holds the token.
     pub secret: String,
     /// Sent as this cookie. Without one it goes in `Authorization: Bearer`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -67,12 +70,15 @@ pub struct Paste {
 }
 
 /// A login request. Its body may use `${SECRET}`s.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Login {
+    /// The HTTP method.
     #[serde(default = "post")]
     pub method: String,
+    /// The login route, after the environment's base URL.
     pub path: String,
+    /// The JSON body sent, e.g. `{email: "${USER_EMAIL}", password: "${USER_PASSWORD}"}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
     /// Where the token is in the response, e.g. `data.token`, sent as a bearer token. Without one,

@@ -15,11 +15,14 @@
       <span class="spacer"></span>
       <button id="resources" class="link" data-act="resources" title="what was set up on this environment to test with">resources</button>
       <button id="settings" class="link" data-act="settings" title="the project's environments, logins and templates">settings</button>
+      <label class="env-label" for="env">env</label>
       <select id="env" class="env" title="environment"></select>
     </header>
     <aside id="flows"></aside>
     <main id="steps"></main>
   </div>
+  <script src="https://cdn.jsdelivr.net/npm/js-yaml@4/dist/js-yaml.min.js"></script>
   <script src="app.js"></script>
+  <script src="settings.js"></script>
 </body>
 </html>

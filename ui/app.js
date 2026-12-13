@@ -18,16 +18,23 @@ async function getJSON(url) {
 }
 
 async function loadProject() {
-  S.project = await getJSON(projectURL());
+  const res = await fetch(projectURL());
+  if (res.status === 404) { Object.assign(S, { project: null, view: "setup" }); return render(); }
+  if (!res.ok) throw new Error(await res.text());
+  S.project = await res.json();
+  if (S.view === "setup") S.view = "flow";
   if (!env()) {
     S.env = S.project.environments[0]?.name;
     S.project = await getJSON(projectURL());
   }
   if (!S.project.flows.some((f) => f.path === S.path)) S.path = S.project.flows[0]?.path;
+  S.machine = await getJSON("/api/machine").catch(() => []);
   await loadFlow();
 }
 
 // ---------- asked secrets ----------
+
+const askedNames = () => (env()?.secrets || []).filter((s) => s.ask).map((s) => s.name);
 
 // Answers to what an environment asks for when a run starts, e.g. a session token that expires.
 // Kept in this page's memory only: never stored, gone on reload.
@@ -35,7 +42,7 @@ const ANSWERS = {};
 const answers = () => (ANSWERS[S.env] ??= {});
 
 function askHTML() {
-  const asked = env()?.ask || [];
+  const asked = askedNames();
   if (!asked.length) return "";
   const fields = asked.map((n) => `<label class="ask-field"><span class="mono">${esc(n)}</span>
     <input class="line" type="password" autocomplete="off" data-ask="${esc(n)}" value="${esc(answers()[n] || "")}" placeholder="paste for this run"></label>`).join("");
@@ -119,44 +126,20 @@ const runPickerHTML = () => S.runs.length
 
 function render() {
   document.body.classList.toggle("protected", !!env()?.protected);
+  document.body.classList.toggle("setup", S.view === "setup");
+  if (S.view === "setup") return renderSetup();
   $("#project").textContent = S.project?.name || "";
-  $("#env").innerHTML = (S.project?.environments || []).map((e) => `<option ${e.name === S.env ? "selected" : ""}>${esc(e.name)}</option>`).join("");
-  $("#env").disabled = S.running;
+  const envs = S.project?.environments || [];
+  $("#env").innerHTML = envs.length
+    ? envs.map((e) => `<option ${e.name === S.env ? "selected" : ""}>${esc(e.name)}</option>`).join("")
+    : `<option selected disabled>no environments</option>`;
+  $("#env").disabled = S.running || !envs.length;
   $("#resources").classList.toggle("on", S.view === "resources");
   $("#settings").classList.toggle("on", S.view === "settings");
   renderFlows();
   if (S.view === "resources") renderResources();
   else if (S.view === "settings") renderSettings();
   else renderSteps();
-}
-
-// ---------- settings ----------
-
-// The project's settings as YAML. What is typed stays in S.settings until saved, so a re-render
-// (e.g. when the window gets focus) keeps it.
-async function openSettings() {
-  S.view = "settings";
-  const res = await fetch("/api/settings");
-  S.settings = { text: await res.text(), error: res.ok ? "" : "could not read the settings", saved: "" };
-  render();
-}
-
-function renderSettings() {
-  const st = S.settings || { text: "" };
-  $("#steps").innerHTML = `<div class="title-row"><h2>Settings</h2><span class="mono quiet">${esc(S.project?.name)}</span></div>
-    <p class="quiet">Environments, logins, the release template and resource names, as YAML. Saving checks every plan still compiles; nothing is saved if one does not. See docs/reference.md for each setting.</p>
-    <textarea id="settings-text" class="settings-text" spellcheck="false">${esc(st.text)}</textarea>
-    ${st.error ? `<div class="err">${esc(st.error)}</div>` : ""}
-    <div class="row"><button class="btn primary small" data-act="save-settings">Save</button><span class="quiet small">${esc(st.saved || "")}</span></div>`;
-}
-
-async function saveSettings() {
-  const text = $("#settings-text").value;
-  const res = await fetch("/api/settings", { method: "PUT", headers: { "content-type": "text/plain" }, body: text });
-  const msg = await res.text();
-  S.settings = { text, error: res.ok ? "" : msg, saved: res.ok ? msg : "" };
-  if (res.ok) await loadProject();
-  else render();
 }
 
 // ---------- resources ----------
@@ -172,18 +155,19 @@ function resourceKinds(resources) {
 // marked by whether this machine has them; their values never reach the page.
 function renderResources() {
   const e = env();
-  const secrets = S.project?.secrets?.[S.env] || {};
-  const have = new Set(secrets.names || []);
+  const secrets = S.machine?.find((m) => m.env === S.env) || {};
+  const have = new Set((secrets.secrets || []).filter((x) => x.set).map((x) => x.name));
   const resources = e?.resources || [];
   const where = `<span class="mono">${esc(secrets.file || "")}</span>`;
-  const asked = e?.ask?.length ? ` ${e.ask.map((n) => `<span class="mono">${esc(n)}</span>`).join(", ")} is asked for each time a run starts and is never saved.` : "";
-  const intro = `<p class="quiet">What <b>${esc(S.env)}</b> has to test with. Those marked existing were there before seki: use them, never change them. Credentials are secrets, listed by name: their values live in ${where} on each machine, so ask a teammate for any marked missing.${asked}</p>
+  const askedList = askedNames();
+  const asked = askedList.length ? ` ${askedList.map((n) => `<span class="mono">${esc(n)}</span>`).join(", ")} is asked for each time a run starts and is never saved.` : "";
+  const intro = `<p class="quiet">What <b>${esc(S.env)}</b> has to test with. Those marked existing were there before seki: use them, never change them. Credentials are secrets, listed by name: their values live in ${where} on each machine, so set any marked missing on the settings page.${asked}</p>
     ${secrets.error ? `<div class="err">${esc(secrets.error)}</div>` : ""}`;
   const groups = resourceKinds(resources).map(([kind, title]) => {
     const rows = resources.filter((r) => r.kind === kind);
-    return rows.length ? `<h3 class="section-h">${esc(title)}</h3>${rows.map((r) => resourceHTML(r, have, e.ask || [])).join("")}` : "";
+    return rows.length ? `<h3 class="section-h">${esc(title)}</h3>${rows.map((r) => resourceHTML(r, have, askedList)).join("")}` : "";
   }).join("");
-  const empty = `<div class="empty">Nothing listed for ${esc(S.env)}. Add a <span class="mono">resources:</span> list under it with <span class="mono">seki project put</span>.</div>`;
+  const empty = `<div class="empty">Nothing listed for ${esc(S.env)}. Add resources to it on the <button class="link" data-act="settings">settings</button> page.</div>`;
   $("#steps").innerHTML = `<div class="title-row"><h2>Resources</h2><span class="mono quiet">project settings · ${esc(S.env)}</span></div>${intro}${groups || empty}`;
 }
 
@@ -543,7 +527,6 @@ document.addEventListener("click", async (e) => {
   if (act === "flow" && !S.running) { Object.assign(S, { view: "flow", path: el.dataset.path, stage: null }); await loadFlow(); }
   if (act === "resources") { S.view = S.view === "resources" ? "flow" : "resources"; render(); }
   if (act === "settings") { if (S.view === "settings") { S.view = "flow"; render(); } else await openSettings(); }
-  if (act === "save-settings") await saveSettings();
   if (act === "copy") {
     e.stopPropagation();
     await navigator.clipboard.writeText(el.dataset.text);
@@ -572,7 +555,6 @@ document.addEventListener("toggle", (e) => {
 }, true);
 document.addEventListener("input", (e) => {
   if (e.target.dataset.ask) answers()[e.target.dataset.ask] = e.target.value;
-  if (e.target.id === "settings-text") S.settings.text = e.target.value;
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.id === "add-input" && e.key === "Enter") draftPlan();

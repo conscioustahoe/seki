@@ -1,6 +1,6 @@
 # Seki plans: stored, reviewed once, run through
 
-*Design doc · draft for review · 11 Dec 2026, updated 12 Dec after phase 1*
+*Design doc · draft for review · 11 Dec 2026, updated 13 Dec with setup and settings*
 
 Claude writes a plan; seki checks that every step can run without anyone deciding anything, freezes it, and shows it as a brief a person can read in a few minutes. One approval, one click, and the run goes to the end. Everything seki knows lives in one embedded database, so it serves any repository and survives crashes, restarts and checkouts.
 
@@ -169,7 +169,7 @@ An approval names the compiled plan's hash, the environment's config hash, the c
 | `meta` | name | schema version, created |
 | `profiles` | name | GitHub login, chosen envs, notification settings |
 | `projects` | slug | repo, local checkout, settings (project.yaml: environments, API key header, release flags), drafting guide (was `seki/CLAUDE.md`) |
-| `envs` | (project, env) | phase 5, when environments get connections. Until then they live in the project's settings: base URL, protected, vars, ask, resources |
+| `envs` | (project, env) | phase 6, when environments get connections. Until then they live in the project's settings: base URL, protected, vars, ask, resources |
 | `connections` | id | kind (postgres · kube · temporal · aws · docker), settings, secret names |
 | `plans` | (project, path) | head version, kind (release · pr · check), tag or PR number, updated |
 | `versions` | version id | project, path, source YAML, parent, check versions used, author, created |
@@ -190,6 +190,8 @@ Secret values never reach the database: output is redacted before it is written,
 ## Claude's interface
 
 ```text
+seki serve                                 # the UI; with no project yet, it sets one up
+seki new ~/Workspace/shop                  # an empty project, from the CLI
 seki import ~/Workspace/shop               # once: the repo's seki/ folder and runs
 seki project get shop                      # settings: environments, release flags
 seki project put shop < project.yaml       # replace them; every plan must still compile
@@ -201,7 +203,7 @@ seki runs shop releases/v0.0.217 staging   # history, newest first
 seki export shop ./seki-backup             # the YAML tree, for backup or to go back
 ```
 
-Built in phase 1. Still to come: `seki guide shop` (the drafting rules, read before writing a plan), `seki plan brief` (phase 4), and errors as JSON.
+Built in phase 1. Still to come: `seki guide shop` (the drafting rules, read before writing a plan), `seki plan brief` (phase 5), and errors as JSON.
 
 Claude can start runs on unprotected environments when the user asks. Only a person in the seki UI can approve a review for a protected environment.
 
@@ -268,7 +270,7 @@ Built, except the switch-over: no real project has run from the database yet, so
 | Work | Done when | From |
 |---|---|---|
 | **Database and import.** redb with projects, plans, versions and runs; environments stay in the project's settings. `seki import ~/Workspace/shop` reads `seki/` once: flows become plan versions, and run JSON becomes runs. The UI reads from the database. | A release runs with the service repo's `seki/` removed. | this doc |
-| **Plans as versions.** `plan get/put/list/versions`, `project get/put`, `export`, every saved version kept. `plan brief` moved to phase 4. This replaces putting the flows under version control. | Editing a check makes new versions; old ones stay readable. | idea: flows under version control |
+| **Plans as versions.** `plan get/put/list/versions`, `project get/put`, `export`, every saved version kept. `plan brief` moved to phase 5. This replaces putting the flows under version control. | Editing a check makes new versions; old ones stay readable. | idea: flows under version control |
 | **Migration steps only when a release has a migration.** Steps get `if:`, decided at compile time from params. The drafter sets each flag in the project's `release.flags` from PR labels, e.g. `migration` from `db-migration`. The brief shows only the steps that will run. | A release with no labelled PR has no migration steps, in the brief or the run. | backlog |
 
 ### Phase 2: Keep seki generic
@@ -283,13 +285,37 @@ Built. A service's login, release template and resource kinds are its project se
 | **Small hardcoded names.** The idempotency header (default `Idempotency-Key`) and the API key header become project settings with defaults. | Both set per project. | generic review |
 | **Neutral examples and tests.** README and test fixtures use a made-up sample service instead of the first service's domain. A service's own examples go in its project guide. | A guard test greps `src/`, `ui/` and the README for service words and finds none. | generic review |
 
-### Phase 3: Journal
+### Phase 3: Setup and settings
+
+Built 13 Dec.
+
+Decided 13 Dec, after starting a project from empty showed that seki had no idea of setting one up. Settings were one YAML block that mixed what the team shares with what only exists on one machine, and some setup lived nowhere seki could see: secret values in hand-edited env files, psql commands that load a person's shell aliases, the `gh` login. So seki could not say what was configured or missing.
+
+Setup has three layers, plus the tools seki relies on:
+
+| Layer | For | Lives in | Examples |
+|---|---|---|---|
+| Project | the team | seki's database | name, repo, environments (URL, protected, gates), the secrets each needs (names only), sign-ins, release template |
+| Machine | one person | `~/.config/seki/`, never shared | secret values, each environment's database command |
+| Run | one run | memory | a token pasted when a run starts |
+| Tools | — | checked, not configured | `gh` login, the API, the database command |
+
+| Work | Done when | From |
+|---|---|---|
+| **First-run setup.** `seki serve` with no project opens a New project screen: the repo folder, a name (the folder's, suggested), and the GitHub repo found from its remote. `seki new <repo>` stays for the CLI. | A fresh seki reaches an empty project from the UI, with nothing named behind the person's back. | 13 Dec review |
+| **Settings as a form.** Generated from the settings' JSON Schema, which comes from seki's Rust types and their doc comments, so a new setting shows up without UI work and the form never drifts. Free-form values (release steps, request bodies) are small YAML boxes. The whole settings stay editable as YAML. Saving still refuses settings any plan would not compile with. | Every setting can be seen with its default and help, and changed, without writing YAML. | 13 Dec review |
+| **Declared secrets.** Each environment lists the secrets it needs, by name with what each is for, and whether it is asked when a run starts (this replaces `ask:`). Seki stays generic: a kubeconfig path or a Temporal key is just a declared secret. | Teammates see the same list of what an environment needs. | 13 Dec review |
+| **Machine settings.** Per environment: each declared secret shown as set, missing or asked at run, with a field to set it; values are written to the machine and never sent back to the page. The database command moves here from project settings. Until the secrets store (phase 6) lands, values go in `~/.config/seki/.env.<env>`, mode 600. | No file needs editing by hand to run on an environment. | 13 Dec review |
+| **Checks.** One button per environment: the API answers, declared secrets are set, the database command connects; and once for the project, `gh` is signed in and sees the repo. Each failure says how to fix it. | A missing or broken piece shows up before a run, not in the middle of one. | 13 Dec review |
+| **Empty states.** No environments: the picker and the main view point to settings. No plans: they point to + PR and + release. | Nothing on screen is blank or unexplained. | 13 Dec review |
+
+### Phase 4: Journal
 
 | Work | Done when | From |
 |---|---|---|
 | **Durable runs.** Events, write-ahead, unknown outcomes settled by write class, reattaching after a restart, environment locks, timeouts. | Acceptance criteria 4, 5 and 8 pass. | this doc |
 
-### Phase 4: Review once, run through
+### Phase 5: Review once, run through
 
 | Work | Done when | From |
 |---|---|---|
@@ -297,31 +323,31 @@ Built. A service's login, release template and resource kinds are its project se
 | **Release report to Slack.** Posting the report to #release is a step of the run. The text is drafted and editable in the brief and needs approval, and each PR's line says briefly how it was tested. Approving posts it at the end; leaving it out posts nothing. Whether editing happens at review or at a hold is open question 2. | The report posts only text the person approved. | backlog |
 | **Desktop notifications.** When a run ends or fails, and when it reaches a hold. | A notification appears with the run open in a click. | idea: gate notification |
 
-### Phase 5: Profiles, connections and setup
+### Phase 6: Connections and secrets store
 
 | Work | Done when | From |
 |---|---|---|
-| **Settings page for environment connections.** Set each environment's connections in the UI (Postgres, Temporal, Kubernetes, GitHub Actions) instead of editing config by hand. | Every connection an environment uses can be set and tested in the UI. | backlog |
+| **Connections beyond the basics.** Phase 3 gives settings, declared secrets and checks for the API, database command and `gh`. This adds Temporal, Kubernetes and GitHub Actions connections to the same page. | Every connection an environment uses can be set and tested in the UI. | backlog |
 | **Postgres connection profiles.** They replace the psql aliases. Seki stores host, port, database and user, keeps the password with the other secrets, and runs psql itself. It can import an existing alias read-only, never edits `~/.zshrc`, and the UI helps create a profile when none exists. | `sql` steps on staging and prod run with no alias. | idea: Postgres profiles |
 | **Read-only Postgres user for `sql` steps.** The staging and prod profiles connect as a read-only role, on top of the read-only transaction seki already uses. | A write in a `sql` step is refused by the database itself. | backlog |
 | **User profile and first-run setup.** Fully deterministic, with no language model. Pick environments (e.g. local, staging, prod). Check that `gh` is signed in and can dispatch workflows on the service repo. Then check each environment: Postgres (psql and a connection); Kubernetes, reading kubeconfig the way kubectl does (each file in `$KUBECONFIG`, else `~/.kube/config`) and checking that the context reaches the cluster; Temporal address and namespace; cloud credentials; the Docker daemon for local; the API base URL and its login. | A fresh install reaches a working environment without editing files, and `seki check <env>` says what fails and how to fix it. | idea: profiles and setup |
 | **Secrets store.** Seki's built-in store (see Secrets): a key on this Mac only, secrets encrypted in the database, the env files imported once. | No plaintext secret file is needed, and nothing syncs off the Mac. | idea: local storage |
 
-### Phase 6: Post-deploy checks
+### Phase 7: Post-deploy checks
 
 | Work | Done when | From |
 |---|---|---|
 | **Check Temporal after a deploy.** A `temporal` read step, through the environment's Temporal connection. It fails on workflows that failed or timed out since the deploy started (a capture from the deploy step). | A failed workflow after the deploy fails the check and names it. | backlog |
 | **Check API and worker pods after a deploy.** A `kube` read step, through the Kubernetes API with the environment's context. It reads pod status, restarts and recent error log lines since the deploy. | A restarted pod, or error lines since the deploy, fail the check and appear in its output. | backlog |
 
-### Phase 7: Drafting
+### Phase 8: Drafting
 
 | Work | Done when | From |
 |---|---|---|
 | **Release and PR pickers.** Pick instead of typing: **+ release** lists recent releases of the service repo, and a PR picker lists my open PRs to draft a PR plan from. | Both lists come from `gh` and start a draft in one click. | backlog |
 | **Draft PR plans from each PR's diff and labels.** Instead of stubs, deterministically: migrations become migration and `sql` steps, and changed routes become `http` steps. Claude fills in the rest and puts it. | A PR touching a route and a migration drafts both steps. | idea: draft from diff |
 
-### Phase 8: Packaging
+### Phase 9: Packaging
 
 | Work | Done when | From |
 |---|---|---|
@@ -346,7 +372,7 @@ Built. A service's login, release template and resource kinds are its project se
 
 - **Review fatigue moves to the brief.** Mitigation: diff against the last approved version, reads folded, rehearsal evidence.
 - **Plans are harder to edit by hand.** Mitigation: `plan get` / `put` round-trip the YAML. The UI can edit source and puts it on save.
-- **A stricter compiler rejects existing flows.** Mitigation: import reports problems as warnings, and protected runs enforce them only after phase 4.
+- **A stricter compiler rejects existing flows.** Mitigation: import reports problems as warnings, and protected runs enforce them only after phase 5.
 - **One file holds everything.** Mitigation: a copy before each migration, plus `seki export` on a schedule the user chooses.
 
 ## Open questions
@@ -379,7 +405,7 @@ Built. A service's login, release template and resource kinds are its project se
 | New | `src/db.rs` (tables, open, migrate), `src/plans.rs` (put, versions, hashing), `src/journal.rs` (events, fold, write-ahead), `src/review.rs` (brief, binding, diff), `src/preflight.rs`, `src/import.rs`, `src/cli.rs` |
 | Modify | `flow.rs` reads sources from the DB and adds the step contract checks; `run.rs` runs from the journal; `gate.rs` becomes holds; `project.rs` loads from the DB, with auth profiles, the release template and free-form resource kinds; `exec.rs` logs in through auth profiles; `release.rs` drafts from the template; `main.rs` routes for plans, reviews, briefs; `ui/app.js` brief view |
 | Remove | `store.rs` (run files), `gates:` policies, reading `<repo>/seki/` |
-| Dependencies | `redb`, `sha2`; for secrets in phase 5, `chacha20poly1305` and the macOS Security framework for the device-only key |
+| Dependencies | `redb`, `sha2`; for secrets in phase 6, `chacha20poly1305` and the macOS Security framework for the device-only key |
 
 ### Invariants
 

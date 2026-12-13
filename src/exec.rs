@@ -32,9 +32,9 @@ impl Executor {
     }
 
     fn secret(&self, name: &str) -> Result<&String, String> {
-        self.secrets.get(name).ok_or_else(|| match self.env.ask.iter().any(|a| a == name) {
+        self.secrets.get(name).ok_or_else(|| match self.env.asked().iter().any(|a| a == name) {
             true => format!("no {name}: paste it when starting the run"),
-            false => format!("no {name} in ~/.config/seki/.env.{}", self.env.name),
+            false => format!("no {name} on this machine for {}: set it on the settings page", self.env.name),
         })
     }
 
@@ -154,7 +154,11 @@ impl Executor {
     /// inside a read-only transaction. Rows come back as one JSON array so any column type reads the same.
     pub async fn sql(&self, query: &str, vars: &Vars) -> Result<Value, String> {
         use std::process::Stdio;
-        let psql = self.env.psql.as_deref().ok_or(format!("no psql command for {} in project.yaml", self.env.name))?;
+        let psql = self
+            .env
+            .database
+            .as_deref()
+            .ok_or(format!("no database command for {} on this machine: set it on the settings page", self.env.name))?;
         let query = fill(query, vars, &Secrets::new())?;
         let script = format!(
             "begin read only;\nselect coalesce(json_agg(t), '[]')::text from ({}) t;\nrollback;\n",
@@ -286,9 +290,9 @@ mod tests {
     #[test]
     fn missing_secrets_say_where_to_put_them() {
         let mut exec = executor();
-        exec.env.ask = vec!["OTHER_TOKEN".into()];
+        exec.env.secrets = vec![crate::project::Secret { name: "OTHER_TOKEN".into(), about: None, ask: true }];
         assert!(exec.secret("OTHER_TOKEN").unwrap_err().contains("paste it"));
-        assert!(exec.secret("NOPE").unwrap_err().contains(".env.dev"));
+        assert!(exec.secret("NOPE").unwrap_err().contains("settings page"));
     }
 
     #[test]

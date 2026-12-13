@@ -3,13 +3,13 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::http::{header, HeaderValue};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use futures::stream;
 use serde::Deserialize;
@@ -23,13 +23,16 @@ use crate::db::Db;
 use crate::exec::Executor;
 use crate::flow::Flow;
 use crate::gate::Decision;
+use crate::import::{inspect, new_project};
+use crate::machine::Machine;
 use crate::plans::{self, Heads};
 use crate::progress::Progress;
 use crate::project::{Env, Project};
 use crate::projects::{self, ProjectRecord};
 use crate::release::{pr_numbers, pr_stub_yaml, release_yaml};
 use crate::run::{self, Run, Runner, Selection, Status, StepResult};
-use crate::secrets::{load_secrets, secrets_path, with_answers, Secrets};
+use crate::secrets::{load_secrets, secrets_path, set_secret, with_answers, Secrets};
+use crate::setup::{check_env, check_github};
 use crate::store::{RunEntry, RunStore, RunSummary};
 use crate::template::Vars;
 
@@ -39,20 +42,40 @@ type Approvals = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<(usize, Decisio
 #[derive(Clone)]
 struct AppState {
     db: Arc<Db>,
-    /// The project this server shows.
-    project: String,
-    runs: Arc<RunStore>,
+    /// The project this server shows, once there is one.
+    open: Arc<RwLock<Option<Open>>>,
     approvals: Approvals,
 }
 
+/// The project a server shows, and its runs.
+#[derive(Clone)]
+struct Open {
+    project: String,
+    runs: Arc<RunStore>,
+}
+
+impl Open {
+    fn new(db: Arc<Db>, project: &str) -> Self {
+        Open { project: project.to_string(), runs: Arc::new(RunStore::new(db, project)) }
+    }
+}
+
 impl AppState {
+    fn open(&self) -> Result<Open, ApiError> {
+        self.open.read().unwrap().clone().ok_or((StatusCode::NOT_FOUND, "no project yet: set one up".into()))
+    }
+
+    /// The project, with what this machine set up for each environment.
     fn record(&self) -> Result<ProjectRecord, ApiError> {
-        self.db.read(|tx| projects::load(tx, &self.project)).map_err(bad)
+        let open = self.open()?;
+        let mut record = self.db.read(|tx| projects::load(tx, &open.project)).map_err(bad)?;
+        Machine::load().map_err(bad)?.apply(&mut record.settings);
+        Ok(record)
     }
 
     /// The flow at path at its head version, for env.
-    fn flow(&self, path: &str, env: Option<&Env>) -> Result<Flow, String> {
-        self.db.read(|tx| Flow::load(&Heads::new(tx, &self.project), path, env))
+    fn flow(&self, project: &str, path: &str, env: Option<&Env>) -> Result<Flow, String> {
+        self.db.read(|tx| Flow::load(&Heads::new(tx, project), path, env))
     }
 }
 
@@ -62,22 +85,32 @@ fn bad(e: String) -> ApiError {
     (StatusCode::BAD_REQUEST, e)
 }
 
-/// Serve the UI for a project in the database until stopped.
-pub async fn serve(project: &str) -> Result<(), String> {
+/// Serve the UI until stopped: for project, else the only project in the database. With none, the
+/// UI sets one up.
+pub async fn serve(project: Option<&str>) -> Result<(), String> {
     let db = Arc::new(Db::open(&Db::default_path())?);
-    let record = db.read(|tx| projects::load(tx, project))?;
-    for env in &record.settings.environments {
-        let path = secrets_path(&env.name);
-        let secrets = load_secrets(&path)?;
-        tracing::info!(env = env.name, protected = env.protected, secrets = ?secrets.keys().collect::<Vec<_>>(), "{}", path.display());
+    let names: Vec<String> = db.read(projects::list)?.iter().map(|p| p.name().to_string()).collect();
+    let project = match project {
+        Some(name) => Some(db.read(|tx| projects::load(tx, name))?.name().to_string()),
+        None if names.len() > 1 => return Err(format!("name the project to serve: seki serve <{}>", names.join("|"))),
+        None => names.into_iter().next(),
+    };
+    match &project {
+        Some(name) => tracing::info!("{name} from {}", db.path.display()),
+        None => tracing::info!("no project in {} yet: set one up in the UI", db.path.display()),
     }
-    tracing::info!("{project} from {}", db.path.display());
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let runs = Arc::new(RunStore::new(db.clone(), project));
-    let state = AppState { db, project: project.to_string(), runs, approvals: Approvals::default() };
+    let open = project.map(|name| Open::new(db.clone(), &name));
+    let state = AppState { db, open: Arc::new(RwLock::new(open)), approvals: Approvals::default() };
 
     let app = Router::new()
+        .route("/api/setup", get(inspect_checkout).post(start_project))
+        .route("/api/machine", get(get_machine))
+        .route("/api/machine/{env}/secrets/{name}", put(put_secret))
+        .route("/api/machine/{env}/database", put(put_database))
+        .route("/api/checks", get(github_checks))
+        .route("/api/checks/{env}", get(env_checks))
         .route("/api/project", get(get_project))
         .route("/api/flow", get(get_flow))
         .route("/api/settings", get(get_settings).put(put_settings))
@@ -101,15 +134,112 @@ pub async fn serve(project: &str) -> Result<(), String> {
     axum::serve(listener, app).await.map_err(|e| format!("serve: {e}"))
 }
 
-/// The project's settings as YAML, for the settings page to edit.
-async fn get_settings(State(state): State<AppState>) -> Result<String, ApiError> {
-    cli::execute(&state.db, Command::ProjectGet { project: state.project.clone() }).map_err(bad)
+#[derive(Deserialize)]
+struct CheckoutQuery {
+    checkout: String,
 }
 
-/// Replace the project's settings with the YAML sent. Refused, and nothing saved, if a plan would
-/// no longer compile with them.
+/// What a project for the repo checked out at a folder would be: its name and GitHub repo.
+async fn inspect_checkout(Query(q): Query<CheckoutQuery>) -> Result<Json<Value>, ApiError> {
+    let found = inspect(std::path::Path::new(shellexpand_home(&q.checkout).as_str())).map_err(bad)?;
+    Ok(Json(json!(found)))
+}
+
+/// `~/x` as the home folder's x, as a person types it.
+fn shellexpand_home(path: &str) -> String {
+    match path.trim().strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()),
+        None => path.trim().to_string(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewProject {
+    checkout: String,
+    name: String,
+}
+
+/// Start an empty project and show it.
+async fn start_project(State(state): State<AppState>, Json(req): Json<NewProject>) -> Result<Json<Value>, ApiError> {
+    let checkout = PathBuf::from(shellexpand_home(&req.checkout));
+    let record = new_project(&state.db, &checkout, Some(&req.name)).map_err(bad)?;
+    tracing::info!(project = record.name(), "started");
+    *state.open.write().unwrap() = Some(Open::new(state.db.clone(), record.name()));
+    Ok(Json(json!({ "name": record.name() })))
+}
+
+/// The settings as the settings page edits them: as data with the schema its form is drawn from,
+/// and as YAML.
+async fn get_settings(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let project = state.open()?.project;
+    let yaml = cli::execute(&state.db, Command::ProjectGet { project: project.clone() }).map_err(bad)?;
+    let settings = state.db.read(|tx| projects::load(tx, &project)).map_err(bad)?.settings;
+    Ok(Json(json!({ "settings": settings, "yaml": yaml, "schema": schemars::schema_for!(Project) })))
+}
+
+/// Replace the settings with those sent, as YAML or JSON. Refused, and nothing saved, if a plan
+/// would no longer compile with them.
 async fn put_settings(State(state): State<AppState>, settings: String) -> Result<String, ApiError> {
-    cli::execute(&state.db, Command::ProjectPut { project: state.project.clone(), settings }).map_err(bad)
+    let project = state.open()?.project;
+    cli::execute(&state.db, Command::ProjectPut { project, settings }).map_err(bad)
+}
+
+/// What this machine has set up for each environment: each declared secret, set or not (never its
+/// value), and the database command.
+async fn get_machine(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let record = state.record()?;
+    let envs = record.settings.environments.iter().map(|env| {
+        let path = secrets_path(&env.name);
+        let (have, error) = match load_secrets(&path) {
+            Ok(secrets) => (secrets, None),
+            Err(e) => (Secrets::new(), Some(e)),
+        };
+        let secrets: Vec<Value> = env
+            .secrets
+            .iter()
+            .map(|s| json!({ "name": s.name, "about": s.about, "ask": s.ask, "set": have.contains_key(&s.name) }))
+            .collect();
+        json!({ "env": env.name, "secrets": secrets, "file": path, "error": error, "database": env.database })
+    });
+    Ok(Json(Value::Array(envs.collect())))
+}
+
+/// Set a declared secret's value on this machine, or with an empty body remove it. The value is
+/// never sent back.
+async fn put_secret(
+    State(state): State<AppState>,
+    Path((env, name)): Path<(String, String)>,
+    value: String,
+) -> Result<StatusCode, ApiError> {
+    let record = state.record()?;
+    let env = record.settings.env(&env).map_err(bad)?;
+    if !env.secrets.iter().any(|s| s.name == name) {
+        return Err(bad(format!("{name} is not a secret of {}: declare it in the settings first", env.name)));
+    }
+    set_secret(&secrets_path(&env.name), &name, Some(&value)).map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Set env's database command on this machine, or with an empty body clear it.
+async fn put_database(State(state): State<AppState>, Path(env): Path<String>, command: String) -> Result<StatusCode, ApiError> {
+    let record = state.record()?;
+    let env = record.settings.env(&env).map_err(bad)?;
+    let mut machine = Machine::load().map_err(bad)?;
+    machine.set_database(record.name(), &env.name, Some(command));
+    machine.save().map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn env_checks(State(state): State<AppState>, Path(env): Path<String>) -> Result<Json<Value>, ApiError> {
+    let record = state.record()?;
+    let env = record.settings.env(&env).map_err(bad)?;
+    let secrets = load_secrets(&secrets_path(&env.name)).map_err(bad)?;
+    Ok(Json(json!(check_env(env, &secrets, &record.checkout).await)))
+}
+
+async fn github_checks(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let record = state.record()?;
+    Ok(Json(json!(check_github(&record.checkout, record.repo.as_deref()).await)))
 }
 
 #[derive(Deserialize)]
@@ -120,39 +250,27 @@ struct ProjectQuery {
 
 /// The project as the UI needs it. Plans are read at their heads on every call so new versions show at once.
 async fn get_project(State(state): State<AppState>, Query(q): Query<ProjectQuery>) -> Result<Json<Value>, ApiError> {
-    let project = state.record()?.settings;
+    let record = state.record()?;
+    let project = &record.settings;
     let env = q.env.as_deref().and_then(|name| project.env(name).ok());
-    let mut paths: Vec<String> = state.db.read(|tx| plans::heads(tx, &state.project)).map_err(bad)?.into_iter().map(|(p, _)| p).collect();
+    let mut paths: Vec<String> = state.db.read(|tx| plans::heads(tx, &project.name)).map_err(bad)?.into_iter().map(|(p, _)| p).collect();
     // Releases, then PRs, then shared checks, newest first within each, as the sidebar shows them.
     paths.sort_by(|a, b| b.cmp(a));
     let flows: Vec<Value> = paths
         .into_iter()
-        .map(|path| match state.flow(&path, env) {
+        .map(|path| match state.flow(&project.name, &path, env) {
             Ok(f) => json!({ "path": path, "name": f.name, "steps": f.steps.len() }),
             Err(e) => json!({ "path": path, "name": path, "error": e }),
         })
         .collect();
     Ok(Json(json!({
         "name": project.name,
+        "repo": record.repo,
+        "checkout": record.checkout,
         "environments": project.environments,
         "resource_kinds": project.resource_kinds,
         "flows": flows,
-        "secrets": secret_names(&project),
     })))
-}
-
-/// For each environment, the names of the secrets this machine has for it, or why they cannot be read.
-/// Values never leave seki.
-fn secret_names(project: &Project) -> Value {
-    let names = project.environments.iter().map(|env| {
-        let path = secrets_path(&env.name);
-        let names = match load_secrets(&path) {
-            Ok(secrets) => json!({ "file": path, "names": secrets.keys().collect::<Vec<_>>() }),
-            Err(e) => json!({ "file": path, "error": e }),
-        };
-        (env.name.clone(), names)
-    });
-    Value::Object(names.collect())
 }
 
 #[derive(Deserialize)]
@@ -163,7 +281,7 @@ struct FlowQuery {
 
 async fn get_flow(State(state): State<AppState>, Query(q): Query<FlowQuery>) -> Result<Json<Flow>, ApiError> {
     let project = state.record()?.settings;
-    state.flow(&q.path, Some(project.env(&q.env).map_err(bad)?)).map(Json).map_err(bad)
+    state.flow(&project.name, &q.path, Some(project.env(&q.env).map_err(bad)?)).map(Json).map_err(bad)
 }
 
 #[derive(Deserialize)]
@@ -192,7 +310,7 @@ struct Prepared {
 }
 
 /// A new run of flow, of every step or only one.
-fn fresh(state: &AppState, flow: Flow, env: &Env, req: RunRequest) -> Result<Prepared, ApiError> {
+fn fresh(runs: &RunStore, flow: Flow, env: &Env, req: RunRequest) -> Result<Prepared, ApiError> {
     let selection = match req.only {
         Some(i) if i >= flow.steps.len() => return Err(bad(format!("{} has no step {}", flow.path, i + 1))),
         Some(i) => Selection::Only(i),
@@ -200,7 +318,7 @@ fn fresh(state: &AppState, flow: Flow, env: &Env, req: RunRequest) -> Result<Pre
     };
     let selected = selection.steps(&flow);
     let id = format!("{}-{}", run::now(), &uuid::Uuid::new_v4().to_string()[..8]);
-    let file = state.runs.create(&id);
+    let file = runs.create(&id);
     let run = Run {
         id,
         results: vec![StepResult::new(Status::Pending); flow.steps.len()],
@@ -217,8 +335,8 @@ fn fresh(state: &AppState, flow: Flow, env: &Env, req: RunRequest) -> Result<Pre
 
 /// An earlier run of flow, going on where it stopped. It keeps its id, so its writes send the same
 /// idempotency keys as before. The environment's vars as they are now win over the saved ones.
-fn resumed(state: &AppState, flow: Flow, env: &Env, id: &str) -> Result<Prepared, ApiError> {
-    let file = state.runs.find(id).map_err(bad)?;
+fn resumed(runs: &RunStore, flow: Flow, env: &Env, id: &str) -> Result<Prepared, ApiError> {
+    let file = runs.find(id).map_err(bad)?;
     let saved = file.load().map_err(bad)?;
     saved.check_resumable(&flow, &env.name).map_err(|e| (StatusCode::CONFLICT, e))?;
     let selected = Selection::Resume(&saved.results).steps(&flow);
@@ -244,15 +362,16 @@ async fn start_run(
     State(state): State<AppState>,
     Json(mut req): Json<RunRequest>,
 ) -> Result<Sse<impl futures::Stream<Item = Result<Event, std::convert::Infallible>>>, ApiError> {
+    let runs = state.open()?.runs;
     let record = state.record()?;
     let env = record.settings.env(&req.env).map_err(bad)?.clone();
-    let flow = state.flow(&req.flow, Some(&env)).map_err(bad)?;
+    let flow = state.flow(record.name(), &req.flow, Some(&env)).map_err(bad)?;
     let answers = std::mem::take(&mut req.answers);
-    let secrets = with_answers(load_secrets(&secrets_path(&env.name)).map_err(bad)?, answers, &env.ask).map_err(bad)?;
+    let secrets = with_answers(load_secrets(&secrets_path(&env.name)).map_err(bad)?, answers, &env.asked()).map_err(bad)?;
     let Prepared { run, file, selected, progress } = match (req.resume.clone(), req.only) {
         (Some(_), Some(_)) => return Err(bad("pick one of only and resume".into())),
-        (Some(id), None) => resumed(&state, flow, &env, &id)?,
-        (None, _) => fresh(&state, flow, &env, req)?,
+        (Some(id), None) => resumed(&runs, flow, &env, &id)?,
+        (None, _) => fresh(&runs, flow, &env, req)?,
     };
     let id = run.id.clone();
     tracing::info!(flow = run.flow.path, env = env.name, "run {id}");
@@ -293,6 +412,7 @@ struct RunsQuery {
 async fn list_runs(State(state): State<AppState>, Query(q): Query<RunsQuery>) -> Result<Json<Vec<RunSummary>>, ApiError> {
     let live = state.approvals.lock().unwrap().keys().cloned().collect::<std::collections::HashSet<_>>();
     let runs = state
+        .open()?
         .runs
         .list()
         .map_err(bad)?
@@ -303,7 +423,7 @@ async fn list_runs(State(state): State<AppState>, Query(q): Query<RunsQuery>) ->
 
 /// One saved run, as its file has it.
 async fn get_run(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
-    let file = state.runs.find(&id).map_err(|e| (StatusCode::NOT_FOUND, e))?;
+    let file = state.open()?.runs.find(&id).map_err(|e| (StatusCode::NOT_FOUND, e))?;
     file.read().map(Json).map_err(bad)
 }
 
@@ -340,6 +460,7 @@ async fn gh(repo: &std::path::Path, args: &[&str]) -> Result<Value, ApiError> {
 /// new versions. Nothing is stored unless all of them compile.
 async fn add_release(State(state): State<AppState>, Json(req): Json<ReleaseRequest>) -> Result<Json<Value>, ApiError> {
     let record = state.record()?;
+    let project = record.name().to_string();
     let (checkout, template) = (record.checkout, record.settings.release);
     let mut args = vec!["release", "view"];
     if !req.tag.trim().is_empty() {
@@ -349,7 +470,7 @@ async fn add_release(State(state): State<AppState>, Json(req): Json<ReleaseReque
     let release = gh(&checkout, &args).await?;
     let tag = release["tagName"].as_str().unwrap_or_default().to_string();
     let path = format!("releases/{tag}");
-    let has = |path: &str| state.db.read(|tx| plans::head(tx, &state.project, path)).map(|h| h.is_some()).map_err(bad);
+    let has = |path: &str| state.db.read(|tx| plans::head(tx, &project, path)).map(|h| h.is_some()).map_err(bad);
     if has(&path)? {
         return Err((StatusCode::CONFLICT, format!("{path} already exists")));
     }
@@ -368,7 +489,7 @@ async fn add_release(State(state): State<AppState>, Json(req): Json<ReleaseReque
     drafts.push((path.clone(), release_yaml(&template, &tag, release["url"].as_str().unwrap_or_default(), &prs, &flags).map_err(bad)?));
     state
         .db
-        .write(|tx| drafts.iter().try_for_each(|(p, source)| plans::put(tx, &state.project, p, source, "+ release").map(|_| ())))
+        .write(|tx| drafts.iter().try_for_each(|(p, source)| plans::put(tx, &project, p, source, "+ release").map(|_| ())))
         .map_err(bad)?;
     tracing::info!(tag, prs = ?prs, flags = ?flags, "drafted release");
     Ok(Json(json!({ "path": path })))
@@ -383,12 +504,12 @@ struct PrRequest {
 async fn add_pr(State(state): State<AppState>, Json(req): Json<PrRequest>) -> Result<Json<Value>, ApiError> {
     let record = state.record()?;
     let path = format!("prs/{}", req.number);
-    if state.db.read(|tx| plans::head(tx, &state.project, &path)).map_err(bad)?.is_some() {
+    if state.db.read(|tx| plans::head(tx, record.name(), &path)).map_err(bad)?.is_some() {
         return Err((StatusCode::CONFLICT, format!("{path} already exists")));
     }
     let pr = gh(&record.checkout, &["pr", "view", &req.number.to_string(), "--json", "title"]).await?;
     let source = pr_stub_yaml(&record.settings.release, req.number, pr["title"].as_str().unwrap_or_default());
-    state.db.write(|tx| plans::put(tx, &state.project, &path, &source, "+ PR")).map_err(bad)?;
+    state.db.write(|tx| plans::put(tx, record.name(), &path, &source, "+ PR")).map_err(bad)?;
     tracing::info!(path, "drafted PR plan");
     Ok(Json(json!({ "path": path })))
 }

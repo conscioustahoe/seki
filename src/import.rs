@@ -33,12 +33,30 @@ pub struct ImportedRuns {
 
 const AUTHOR: &str = "import";
 
-/// Start an empty project for the repo checked out at repo, named after its folder: no plans, and
-/// settings with only its name, to fill in from the settings page.
-pub fn new_project(db: &Db, repo: &Path) -> Result<ProjectRecord, String> {
+/// A repo checkout as seki would start a project for it: where it is, the name its folder
+/// suggests, and its repo on GitHub when its origin remote says.
+#[derive(Debug, serde::Serialize)]
+pub struct Checkout {
+    pub checkout: PathBuf,
+    pub name: String,
+    pub repo: Option<String>,
+}
+
+pub fn inspect(repo: &Path) -> Result<Checkout, String> {
     let checkout = repo.canonicalize().map_err(|e| format!("{}: {e}", repo.display()))?;
+    if !checkout.is_dir() {
+        return Err(format!("{} is not a folder", checkout.display()));
+    }
     let name = checkout.file_name().map(|n| n.to_string_lossy().to_string()).ok_or(format!("{}: no folder name", checkout.display()))?;
-    let record = ProjectRecord { settings: Project::named(&name), repo: github_repo(&checkout), checkout, guide: None };
+    Ok(Checkout { repo: github_repo(&checkout), name, checkout })
+}
+
+/// Start an empty project for the repo checked out at repo, named name, else after its folder:
+/// no plans, and settings with only its name.
+pub fn new_project(db: &Db, repo: &Path, name: Option<&str>) -> Result<ProjectRecord, String> {
+    let found = inspect(repo)?;
+    let name = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&found.name);
+    let record = ProjectRecord { settings: Project::named(name), repo: found.repo, checkout: found.checkout, guide: None };
     db.write(|tx| projects::create(tx, &record))?;
     Ok(record)
 }
@@ -178,11 +196,12 @@ mod tests {
         let repo = std::env::temp_dir().join(format!("seki-new-{}", uuid::Uuid::new_v4())).join("shop");
         std::fs::create_dir_all(&repo).unwrap();
         let db = db();
-        let record = new_project(&db, &repo).unwrap();
+        let record = new_project(&db, &repo, None).unwrap();
         assert_eq!(record.name(), "shop");
         assert!(record.settings.environments.is_empty());
         assert!(db.read(|tx| plans::heads(tx, "shop")).unwrap().is_empty());
-        assert!(new_project(&db, &repo).unwrap_err().contains("already exists"));
+        assert!(new_project(&db, &repo, None).unwrap_err().contains("already exists"));
+        assert_eq!(new_project(&db, &repo, Some("store")).unwrap().name(), "store");
     }
 
     #[test]

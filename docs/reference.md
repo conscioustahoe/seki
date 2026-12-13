@@ -1,14 +1,14 @@
 # How seki works today
 
-This is a reference for the current code: the flow language, secrets, gates, runs, cleanup and resume. [The design doc](design/seki-plans.md) changes parts of it. Plans and runs are in seki's database since phase 1, and service specifics are project settings since phase 2; gates give way to a single review (phase 4), and secrets move to the built-in store (phase 5). Update this file as each phase lands.
+This is a reference for the current code: the flow language, secrets, gates, runs, cleanup and resume. [The design doc](design/seki-plans.md) changes parts of it. Plans and runs are in seki's database since phase 1, and service specifics are project settings since phase 2; setup and settings are the UI's since phase 3; gates give way to a single review (phase 5), and secrets move to the built-in store (phase 6). Update this file as each phase lands.
 
 ## Layout of a project
 
-Seki keeps each project in its database. `seki new <repo>` starts an empty one, named after the repo's folder; fill in its settings on the UI's settings page, and draft plans with `+ PR` and `+ release`. `seki import <repo>` reads it once from the repo's `seki/` folder, and `seki export <project> <dir>` writes it back out in the same layout:
+Seki keeps each project in its database. `seki serve` opens the UI: with no project yet, it asks for the repo folder and a name and starts an empty one (`seki new <repo>` does the same from the CLI). Its settings page has three tabs: **Project** (a form of every setting, with its help), **This machine** (secret values, database commands, checks) and **YAML**. Draft plans with `+ PR` and `+ release`. `seki import <repo>` reads it once from the repo's `seki/` folder, and `seki export <project> <dir>` writes it back out in the same layout:
 
 ```
 seki/
-  project.yaml        environments: name, base_url, protected, gates, psql command, vars, resources
+  project.yaml        environments: name, base_url, protected, gates, vars, secrets, resources
   releases/*.yaml     one flow per release: common checks plus each PR in it
   prs/*.yaml          one flow per pull request, written from its diff
   common/*.yaml       checks every release and PR shares, e.g. health
@@ -37,11 +37,19 @@ A PR flow is written once while the PR is open and run on local. The release flo
 
 ## Secrets
 
-Each environment reads `~/.config/seki/.env.<env>` with `KEY=VALUE` lines. Seki refuses to start if any of these files can be read by group or others:
+Each environment declares the secrets its runs need, by name, so everyone sees the same list:
 
-```bash
-chmod 600 ~/.config/seki/.env.local
+```yaml
+  - name: staging
+    secrets:
+      - {name: API_KEY, about: the staging full-access key}
+      - {name: KUBECONFIG_PATH, about: path to the staging kubeconfig}
+      - {name: USER_TOKEN, ask: true}       # pasted when a run starts, never stored
 ```
+
+Values are set per machine on the settings page's **This machine** tab, which shows each one as set, missing or asked. They go in `~/.config/seki/.env.<env>` (`KEY=VALUE`, mode 600) and are never sent back to the page; seki refuses a file others can read. A resource's `secrets` must be among its environment's.
+
+Each environment's database command is also this machine's, in `~/.config/seki/machine.yaml`: a command that runs psql and reads SQL on stdin, e.g. `docker exec -i <db> psql -At`. **Check** on the same tab tries the API, the secrets and the database command, and once for the project, that `gh` is signed in and sees the repo.
 
 Flows name secrets as `${NAME}` and never hold values. Known names:
 
@@ -63,14 +71,7 @@ auth:
 
 Secret values are replaced by `${NAME}` in everything seki streams or saves.
 
-An environment can ask for secrets when a run starts instead of keeping them in a file, e.g. a session token on prod, where no password should sit on disk:
-
-```yaml
-  - name: prod
-    ask: [USER_TOKEN]
-```
-
-The flow page then shows a field for each. What is pasted stays in that page's memory, goes to seki with each run (resume and single steps too), is redacted like any secret, and is never saved; a reload forgets it.
+A secret marked `ask: true` is asked for when a run starts instead of kept in a file, e.g. a session token on prod, where no password should sit on disk. The flow page shows a field for each. What is pasted stays in that page's memory, goes to seki with each run (resume and single steps too), is redacted like any secret, and is never saved; a reload forgets it.
 
 ## Flows
 
@@ -119,7 +120,7 @@ A name set twice across `vars` and resource `var`s is an error.
 A step is one of `http`, `sql`, `approve`, `run` or `use` (`use` not in `finally`). Any step can carry `envs: [local]` to run only there. On a `use` step it holds for the whole used flow, and a flow can set `envs:` at its top for all of its steps and the flows it pulls in, e.g. PR flows that need API keys prod does not have. Each level narrows the one around it; a step left with no environment is dropped.
 
 - `http`: runs against the environment's `base_url`. Without `expect.status` any 2xx passes. `expect.json` and `captures` read paths like `data.id` or `items[0].id`. `secrets: {API_KEY: token_value}` captures a value as a secret for the rest of the run: redacted everywhere, usable as `auth`, never saved. A resumed run makes it again, and redoes the cleanup that needs it.
-- `sql`: runs through the environment's `psql` command (e.g. `docker exec -i <db> psql`) in a read-only transaction. On an environment with no `psql` command, such as prod, it is skipped. `expect.rows` counts rows and `expect.value` is the first column of the first row. Capture paths start at the row list, e.g. `0.status`.
+- `sql`: runs through this machine's database command for the environment (e.g. `docker exec -i <db> psql`) in a read-only transaction. Where this machine has none, it is skipped. `expect.rows` counts rows and `expect.value` is the first column of the first row. Capture paths start at the row list, e.g. `0.status`.
 - `approve`: a gate. It pauses until someone decides, and covers the rest of its flow (see Gates).
 - `workflow: {file: db-migrate.yml, inputs: {target: prod, image_tag: "{{tag}}"}}`: starts a GitHub Actions workflow of the service repo with `gh`, waits for it, and passes when it succeeds. Its output links the run and keeps the end of its log.
 - A flow's `stage:` names its column on the board, e.g. `Deploy`, `PR checks`, `Postproduction`, `Report` (default: its name). Drafted PR flows get what the release template's `pr` sets.

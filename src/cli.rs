@@ -15,7 +15,7 @@ use crate::runs;
 
 const USAGE: &str = "usage:
   seki new <repo>                               start an empty project for a repo checkout
-  seki serve <project>                          serve the UI for a project
+  seki serve [project]                          serve the UI: the only project, or the one named; with none, set one up
   seki import <repo>                            bring a repo's seki/ folder and runs into the database
   seki projects                                 list projects
   seki project get <project>                    print a project's settings (project.yaml)
@@ -146,10 +146,10 @@ fn stdin() -> Result<String, String> {
 }
 
 fn cmd_new(db: &Db, repo: &Path) -> Result<String, String> {
-    let record = new_project(db, repo)?;
+    let record = new_project(db, repo, None)?;
     let name = record.name();
     let on_github = record.repo.as_ref().map(|r| format!(" ({r})")).unwrap_or_default();
-    Ok(format!("started {name}{on_github} in {}. Run `seki serve {name}` and fill in its settings page.", db.path.display()))
+    Ok(format!("started {name}{on_github} in {}. Run `seki serve` and fill in its settings page.", db.path.display()))
 }
 
 fn cmd_import(db: &Db, repo: &Path) -> Result<String, String> {

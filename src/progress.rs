@@ -30,7 +30,7 @@ pub enum Skip {
     FlowPassed,
     /// A cleanup step with nothing to undo: `{{name}}` was captured, e.g. the order got approved.
     Done { name: String },
-    /// A `sql` step on an environment with no `psql` command, e.g. prod.
+    /// A `sql` step on an environment this machine has no database command for, e.g. prod.
     NoDatabase,
     /// A report step after a step that failed: only releases that passed are reported.
     RunFailed,

@@ -3,43 +3,64 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::auth::{self, HttpSettings, Profile};
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct Env {
+    /// What it is called, e.g. `local`, `staging` or `prod`.
     pub name: String,
+    /// Where its API answers; http step paths go after it.
     pub base_url: String,
+    /// Runs here stop to ask before writing, and only a person can approve them.
     #[serde(default)]
     pub protected: bool,
     /// Where runs stop to ask before writing. Default: before every write when protected, else never.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     gates: Option<Gates>,
-    /// A command that runs psql for this environment and reads SQL on stdin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub psql: Option<String>,
     /// Values flows use as {{name}} on this environment. Not secrets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     vars: BTreeMap<String, String>,
-    /// Secrets asked for when a run starts, e.g. a session token that expires. They stay
-    /// in memory for that run and are never written down.
+    /// The secrets runs here need, by name. Their values are set on each machine, never here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub ask: Vec<String>,
+    pub secrets: Vec<Secret>,
     /// What was set up on this environment to test with, e.g. accounts and keys. Listed in the UI
     /// so anyone can find and reuse them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Resource>,
+    /// This machine's command that runs psql here, reading SQL on stdin. From machine settings,
+    /// since it is one person's setup, not the team's.
+    #[serde(skip)]
+    pub database: Option<String>,
+}
+
+/// A secret an environment needs: its name and what it is for. Each machine sets its value.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Secret {
+    /// As steps name it, e.g. `API_KEY` in `${API_KEY}`.
+    pub name: String,
+    /// What it is, for whoever sets it, e.g. "the staging kubeconfig's path".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
+    /// Pasted each time a run starts instead, e.g. a session token that expires. Kept in memory
+    /// for that run only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
 }
 
 /// Something that exists on an environment for seki's flows, e.g. the account its keys belong to.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Resource {
     /// Any word; the UI groups resources by it, e.g. `account` or `key`.
     pub kind: String,
+    /// What people call it, e.g. the account's display name.
     pub name: String,
+    /// Its id on the environment.
     pub id: String,
     /// Flows read the id as this {{var}}, e.g. `test_account_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,15 +68,16 @@ pub struct Resource {
     /// It was there before seki, e.g. on prod: flows use it and must not change it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub existing: bool,
-    /// The secrets that hold its credentials, by name. Values stay in ~/.config/seki/.env.<env>.
+    /// The secrets that hold its credentials, by name: each one of the environment's secrets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secrets: Vec<String>,
+    /// Anything else worth knowing about it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
 
 /// How often a run on an environment stops to ask before it writes.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Gates {
     /// Never. `approve:` steps written in flows still ask.
@@ -79,8 +101,24 @@ impl Env {
         self.vars.clone().into_iter().chain(from_resources).collect()
     }
 
-    /// A var set twice would make one of them silently win.
+    /// The names of the secrets pasted when a run starts.
+    pub fn asked(&self) -> Vec<String> {
+        self.secrets.iter().filter(|s| s.ask).map(|s| s.name.clone()).collect()
+    }
+
+    /// A var set twice would make one of them silently win, and a resource's secret that is not
+    /// declared would never be asked for or shown as missing.
     fn check(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("an environment has no name".into());
+        }
+        if !self.base_url.starts_with("http://") && !self.base_url.starts_with("https://") {
+            return Err(format!("{}: base_url `{}` is not an http(s) URL", self.name, self.base_url));
+        }
+        let declared = |name: &String| self.secrets.iter().any(|s| s.name == *name);
+        if let Some(name) = self.resources.iter().flat_map(|r| &r.secrets).find(|n| !declared(n)) {
+            return Err(format!("{}: resource secret `{name}` is not in its secrets", self.name));
+        }
         let mut seen: Vec<&str> = self.vars.keys().map(String::as_str).collect();
         for var in self.resources.iter().filter_map(|r| r.var.as_deref()) {
             if seen.contains(&var) {
@@ -92,9 +130,12 @@ impl Env {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct Project {
+    /// The project's name in seki.
     pub name: String,
+    /// Where plans run, e.g. local, staging and prod.
+    #[serde(default)]
     pub environments: Vec<Env>,
     /// Header that carries a key secret (`API_KEY` unless a step names another) on http steps.
     #[serde(default = "auth::default_api_key_header")]
@@ -116,7 +157,7 @@ pub struct Project {
     pub dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReleaseSettings {
     /// Release params that are true when any PR in the release has one of these labels, false
@@ -193,6 +234,10 @@ impl Project {
     pub fn check(&self) -> Result<(), String> {
         if let Some((kind, _)) = self.resource_kinds.iter().find(|(_, name)| !name.is_string()) {
             return Err(format!("resource_kinds: the name of `{kind}` is not text"));
+        }
+        let names: Vec<&str> = self.environments.iter().map(|e| e.name.as_str()).collect();
+        if let Some(name) = names.iter().enumerate().find(|(i, n)| names[..*i].contains(n)).map(|(_, n)| n) {
+            return Err(format!("two environments are called `{name}`"));
         }
         self.environments.iter().try_for_each(Env::check)
     }
@@ -281,12 +326,15 @@ pub mod tests {
     #[test]
     fn resources_name_vars() {
         let env = |yaml: &str| serde_yaml::from_str::<Env>(yaml).unwrap();
-        let dev = env("{name: dev, base_url: x, vars: {a: '1'}, resources: [{kind: customer, name: P, id: p_1, var: customer_id, secrets: [API_KEY]}, {kind: account, name: A, id: a_1}]}");
+        let dev = env("{name: dev, base_url: 'http://x', vars: {a: '1'}, secrets: [{name: API_KEY}], resources: [{kind: customer, name: P, id: p_1, var: customer_id, secrets: [API_KEY]}, {kind: account, name: A, id: a_1}]}");
         assert_eq!(dev.vars(), BTreeMap::from([("a".into(), "1".into()), ("customer_id".into(), "p_1".into())]));
         dev.check().unwrap();
         let twice =
-            env("{name: dev, base_url: x, vars: {customer_id: '1'}, resources: [{kind: customer, name: P, id: p_1, var: customer_id}]}");
+            env("{name: dev, base_url: 'http://x', vars: {customer_id: '1'}, resources: [{kind: customer, name: P, id: p_1, var: customer_id}]}");
         assert!(twice.check().unwrap_err().contains("set twice"));
+        assert!(env("{name: dev, base_url: ''}").check().unwrap_err().contains("not an http(s) URL"));
+        let undeclared = env("{name: dev, base_url: 'http://x', resources: [{kind: key, name: K, id: k, secrets: [API_KEY]}]}");
+        assert!(undeclared.check().unwrap_err().contains("not in its secrets"));
         assert!(serde_yaml::from_str::<Env>("{name: d, base_url: x, resources: [{kind: dog, name: P, id: p}]}").is_ok(), "any kind");
     }
 
