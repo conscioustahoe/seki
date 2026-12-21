@@ -469,11 +469,11 @@ function columns(list) {
   return cols;
 }
 
-// The stage to show: the one picked, else one waiting, failed or running, else the first.
+// The stage to show: the one picked, else one waiting, failed or running, else the first run all runs.
 function shownStage(list) {
   const pick = list.find((x) => x.key === S.stage);
   if (pick) return pick;
-  return ["waiting", "fail", "running"].map((st) => list.find((x) => stageState(x) === st)).find(Boolean) || list[0];
+  return ["waiting", "fail", "running"].map((st) => list.find((x) => stageState(x) === st)).find(Boolean) || list.find((x) => !x.separate) || list[0];
 }
 
 // What to do next when no flow is shown: add an environment, then a plan, then pick one.
@@ -516,8 +516,11 @@ function renderSteps() {
   const cols = board ? columns(list) : [];
   const boardHTML = board ? `<div class="board" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr))">${cols.map((c) => `<div class="col"><div class="col-h">${esc(c.name)}</div>${c.stages.map((x) => (x.key === "merge" ? mergeCard(x) : stageCard(x))).join("")}</div>`).join("")}</div>` : "";
   const detail = board ? `<div class="stage-detail"><div class="stage-detail-h">${esc(shown.title)} ${shown.key === "merge" ? `<span class="quiet">once it passes on ${esc(S.project.merge_env)}</span>` : `<span class="mono quiet">${esc(shown.path)}.yaml</span>`}</div>` : "";
-  const body = shown?.key === "merge" ? mergeHTML() : steps || '<div class="empty">no steps</div>';
-  $("#steps").innerHTML = `<div class="title-row"><h2>${esc(f.name)}</h2><span class="mono quiet">${esc(f.path)}.yaml</span></div>${before}${runBar}${S.runError ? `<div class="err">${esc(S.runError)}</div>` : ""}${sum}${boardHTML}${detail}${body}${board ? "</div>" : ""}`;
+  const body = `${detail}${shown?.key === "merge" ? mergeHTML() : steps || '<div class="empty">no steps</div>'}${board ? "</div>" : ""}`;
+  // A stage that runs on its own shows its steps under its own row, where its ▶ was pressed.
+  const err = S.runError ? `<div class="err">${esc(S.runError)}</div>` : "";
+  const page = shown?.separate ? [before, body, runBar, err, sum, boardHTML] : [before, runBar, err, sum, boardHTML, body];
+  $("#steps").innerHTML = `<div class="title-row"><h2>${esc(f.name)}</h2><span class="mono quiet">${esc(f.path)}.yaml</span></div>${page.join("")}`;
 }
 
 // A gate waiting for a decision: what approving lets through, and the three choices.
@@ -558,7 +561,7 @@ const capsHTML = () => {
 
 // Commands show their output as text. HTTP shows the request line then the body. SQL shows the rows.
 function outputBody(s, o) {
-  if (s.kind === "run") return `<pre class="raw term">${esc(o.output || "(no output)")}</pre>`;
+  if (s.kind === "run") return `${o.output ? `<button class="link copy-out" data-act="copy" data-text="${esc(o.output)}">copy</button>` : ""}<pre class="raw term">${esc(o.output || "(no output)")}</pre>`;
   if (s.kind === "report") return `${o.slack ? `<div class="mono quiet small">Slack: ${esc(o.slack)}</div>` : ""}<pre class="raw">${esc(o.output)}</pre>`;
   if (s.kind === "workflow") return `<div class="mono quiet small">${esc(o.conclusion)} · <a href="${esc(o.run)}" target="_blank" rel="noopener">${esc(o.run)}</a></div><pre class="raw term">${esc(o.output || "(no log)")}</pre>`;
   if (s.kind === "http") return `<div class="mono quiet small">${esc(o.request)} → ${esc(o.status)}</div><pre class="raw">${esc(JSON.stringify(o.body, null, 2))}</pre>`;
@@ -588,6 +591,7 @@ async function run(only, resume, section) {
   if (section) {
     S.stage = stages(S.flow).find((x) => x.path === section)?.key;
     S.sel = -1;
+    S.follow = false;
   } else {
     S.only = only;
     if (only == null && !resume) S.run = null;

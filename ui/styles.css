@@ -266,3 +266,5 @@ body.setup #header .link, body.setup #header select, body.setup .env-label { dis
 body.protected .ask-field input:placeholder-shown { border-color: var(--kincha); }
 .stage { cursor: pointer; }
 .stage .play { margin-top: 2px; opacity: 1; }
+.out .copy-out { display: block; margin: 0 0 4px auto; font-size: 12px; }
+.before + .stage-detail { margin-bottom: 18px; }
