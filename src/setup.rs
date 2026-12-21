@@ -34,7 +34,7 @@ fn check(name: &'static str, state: State, detail: impl Into<String>) -> Check {
 
 /// env's API, secrets and database, from this machine.
 pub async fn check_env(env: &Env, secrets: &Secrets, checkout: &Path) -> Vec<Check> {
-    vec![api(env).await, secrets_set(env, secrets), database(env, secrets, checkout).await]
+    vec![api(env).await, secrets_set(env, secrets), database(env, secrets, checkout, DATABASE_WAIT).await]
 }
 
 /// Any answer at all means the API is there; what it says depends on the route.
@@ -55,17 +55,25 @@ fn secrets_set(env: &Env, secrets: &Secrets) -> Check {
     }
 }
 
-async fn database(env: &Env, secrets: &Secrets, checkout: &Path) -> Check {
+/// How long the database check waits for psql to connect and answer.
+const DATABASE_WAIT: Duration = Duration::from_secs(10);
+
+async fn database(env: &Env, secrets: &Secrets, checkout: &Path, wait: Duration) -> Check {
     if env.database.is_none() {
         return check("Database", State::Unset, "no database command on this machine, so sql steps are skipped here");
     }
     let exec = Executor::new(env.clone(), secrets.clone(), HttpSettings::default(), checkout.to_path_buf());
-    match exec.sql("select 1 as ok", &Vars::new()).await {
-        Ok(_) => check("Database", State::Ok, "the database command connects"),
-        Err(e) => check(
+    match tokio::time::timeout(wait, exec.sql("select 1 as ok", &Vars::new())).await {
+        Ok(Ok(_)) => check("Database", State::Ok, "the database command connects"),
+        Ok(Err(e)) => check(
             "Database",
             State::Fail,
             format!("the database command failed: {}. Is the database up, and is the command right?", e.trim_start_matches("psql: ")),
+        ),
+        Err(_) => check(
+            "Database",
+            State::Fail,
+            format!("no answer from the database in {}s. If it is on a private network, is the VPN connected?", DATABASE_WAIT.as_secs()),
         ),
     }
 }
@@ -125,5 +133,16 @@ mod tests {
         assert_eq!(secrets_set(&env, &Secrets::new()).detail, "not set on this machine: KEY. Set them above.");
         let set = Secrets::from([("KEY".into(), "k".into())]);
         assert_eq!(secrets_set(&env, &set).state, State::Ok);
+    }
+
+    #[tokio::test]
+    async fn database_that_never_answers_is_cut_off() {
+        let mut env: Env = serde_yaml::from_str("{name: dev, base_url: x}").unwrap();
+        env.database = Some("sleep 30".into());
+        let started = std::time::Instant::now();
+        let check = database(&env, &Secrets::new(), Path::new("."), Duration::from_millis(300)).await;
+        assert_eq!(check.state, State::Fail);
+        assert!(check.detail.contains("VPN"), "{}", check.detail);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

@@ -166,6 +166,7 @@ impl Executor {
         );
         let mut child = user_shell(psql)
             .current_dir(&self.repo)
+            .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
