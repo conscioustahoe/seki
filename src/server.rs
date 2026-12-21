@@ -250,7 +250,7 @@ async fn github_checks(State(state): State<AppState>) -> Result<Json<Value>, Api
 
 #[derive(Deserialize)]
 struct ProjectQuery {
-    /// Count each flow's steps as they run on this environment.
+    /// Compile each flow for this environment, so the sidebar marks the ones that don't.
     env: Option<String>,
 }
 
@@ -265,7 +265,7 @@ async fn get_project(State(state): State<AppState>, Query(q): Query<ProjectQuery
     let flows: Vec<Value> = paths
         .into_iter()
         .map(|path| match state.flow(&project.name, &path, env) {
-            Ok(f) => json!({ "path": path, "name": f.name, "steps": f.steps.len() }),
+            Ok(f) => json!({ "path": path, "name": f.name }),
             Err(e) => json!({ "path": path, "name": path, "error": e }),
         })
         .collect();

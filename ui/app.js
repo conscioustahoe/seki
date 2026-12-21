@@ -240,7 +240,7 @@ function renderFlows() {
     const form = kind === S.adding ? addFormHTML() : "";
     const rows = flows.map((f) => `
       <div class="flow-row ${f.path === S.path ? "sel" : ""} ${f.error ? "broken" : ""}" data-act="flow" data-path="${esc(f.path)}" title="${esc(f.error || f.path)}">
-        <span class="n">${f.error ? "broken" : `${f.steps} step${f.steps === 1 ? "" : "s"}`}</span><span class="name">${esc(f.name)}</span>${lastRunDot(f.path)}</div>`).join("");
+        ${f.error ? '<span class="n">broken</span>' : ""}<span class="name">${esc(f.name)}</span>${lastRunDot(f.path)}</div>`).join("");
     return head + form + (rows || '<div class="quiet flow-row">none</div>');
   };
   const add = (kind, word, what) => `<button class="link add" data-act="add" data-kind="${kind}" title="draft a ${what} plan from GitHub">+ ${word}</button>`;
