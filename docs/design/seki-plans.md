@@ -158,7 +158,7 @@ A PR plan's board ends in a **Merge** stage, after Cleanup, when the project set
 | CI | Every check on the PR has passed (skipped and neutral count as passed); none is still running. |
 | Mergeable | The PR is open, not a draft, and GitHub says it merges cleanly into its base. |
 
-When all four pass, **Squash and merge** is enabled. Seki checks them again on the server, then squash-merges with `--match-head-commit`, so GitHub refuses if a commit landed after the checks. It then checks out the base branch, pulls it, and deletes the PR branch's local copy if it is at the merged commit. GitHub deletes the remote branch on its own, where the repo is set up to.
+When all four pass, **Squash and merge** is enabled. Seki checks them again on the server, then squash-merges through GitHub's asynchronous merge API (the one stacked PRs need) with the tested head as `sha`, so a commit pushed after the checks cancels the merge. It waits up to two minutes for the merge to end; a base branch with a merge queue takes the PR into the queue instead. It then checks out the base branch, pulls it, and deletes the PR branch's local copy if it is at the merged commit. GitHub deletes the remote branch on its own, where the repo is set up to.
 
 ### What a review is bound to
 

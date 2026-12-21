@@ -572,10 +572,16 @@ async fn merge_pr(State(state): State<AppState>, Json(q): Json<MergeQuery>) -> R
         return Err((StatusCode::CONFLICT, format!("#{} is not ready to merge", s.pr.number)));
     }
     let (checkout, pr) = (&s.record.checkout, &s.pr);
-    github::squash_merge(checkout, pr.number, &pr.head_ref_oid).await.map_err(bad)?;
-    tracing::info!(pr = pr.number, "merged");
-    let done = git::tidy_after_merge(checkout, &pr.base_ref_name, &pr.head_ref_name, &pr.head_ref_oid).await;
-    Ok(Json(json!({ "merged": pr.number, "done": done })))
+    let done = match github::squash_merge(checkout, pr.number, &pr.head_ref_oid).await.map_err(bad)? {
+        github::Merge::Merged => {
+            tracing::info!(pr = pr.number, "merged");
+            let mut done = vec![format!("merged #{} into {}", pr.number, pr.base_ref_name)];
+            done.extend(git::tidy_after_merge(checkout, &pr.base_ref_name, &pr.head_ref_name, &pr.head_ref_oid).await);
+            done
+        }
+        github::Merge::Enqueued => vec![format!("#{} is in {}'s merge queue; the checkout is left as it is", pr.number, pr.base_ref_name)],
+    };
+    Ok(Json(json!({ "done": done })))
 }
 
 /// Run a seki command for the CLI, which cannot open the database while this server has it.
