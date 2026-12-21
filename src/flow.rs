@@ -82,6 +82,9 @@ struct RawStep {
     approve: Option<String>,
     /// A shell command run in the service repo, e.g. `make all`.
     run: Option<String>,
+    /// The `run` command only reads, e.g. `gh release view`: it is not a write and asks no approval.
+    #[serde(default)]
+    reads: bool,
     /// A GitHub Actions workflow to start and wait for.
     workflow: Option<Workflow>,
     /// Post the release report to Slack, once every step before it passed.
@@ -146,8 +149,13 @@ struct RawFlow {
     /// Only on these environments, every step and every flow it pulls in. Empty means every one.
     #[serde(default)]
     envs: Vec<String>,
-    /// The column of the board it shows in, e.g. `Deploy` or `PR checks`. Default: its name.
+    /// The column of the board it shows in, e.g. `Deploy` or `PR checks`. Default: the column of
+    /// the section before it.
     stage: Option<String>,
+    /// Runs only from its own stage's ▶, never with run all, e.g. publishing a release that is
+    /// deployed days later. Only a section, a flow used right under the one being run, can be.
+    #[serde(default)]
+    separate: bool,
     /// Its line in the release report, e.g. `Deployed API + worker, DB at {{schema_version}}`.
     /// Empty leaves it out of the report. Default: its name.
     summary: Option<String>,
@@ -163,9 +171,16 @@ struct RawFlow {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Kind {
     Http(Http),
-    Sql { query: String },
+    Sql {
+        query: String,
+    },
     Approve(Gate),
-    Run { command: String },
+    Run {
+        command: String,
+        /// It only reads, so it is not a write.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        reads: bool,
+    },
     Workflow(Workflow),
     Report(Report),
 }
@@ -175,7 +190,7 @@ impl Kind {
     pub fn write_label(&self) -> Option<String> {
         match self {
             Kind::Http(h) if h.is_write() => Some(format!("{} {}", h.method, h.path)),
-            Kind::Run { command } => Some(format!("run `{command}`")),
+            Kind::Run { command, reads: false } => Some(format!("run `{command}`")),
             Kind::Workflow(w) => Some(format!("workflow {}", w.file)),
             Kind::Report(Report { slack: Some(_) }) => Some("post the release report to Slack".into()),
             _ => None,
@@ -187,7 +202,7 @@ impl Kind {
             Kind::Http(h) => format!("{} {}", h.method, h.path),
             Kind::Sql { .. } => "sql".into(),
             Kind::Approve(_) => "approve".into(),
-            Kind::Run { command } => command.clone(),
+            Kind::Run { command, .. } => command.clone(),
             Kind::Workflow(w) => format!("workflow {}", w.file),
             Kind::Report(Report { slack: Some(_) }) => "post the release report to Slack".into(),
             Kind::Report(Report { slack: None }) => "release report".into(),
@@ -261,8 +276,10 @@ pub struct Block {
     pub required: bool,
     /// Its line in the release report; empty leaves it out.
     pub summary: String,
-    /// The column of the board it shows in.
+    /// The column of the board it shows in; empty for the column of the section before it.
     pub stage: String,
+    /// Run only on its own, never with run all.
+    pub separate: bool,
 }
 
 /// Every block of a flow. Block 0 is the flow being run.
@@ -295,6 +312,16 @@ impl Blocks {
     /// Whether a failure in block stops the whole run.
     pub fn required(&self, block: usize) -> bool {
         self.lineage(block).any(|b| self.0[b].required)
+    }
+
+    /// Whether block's section runs only on its own.
+    pub fn separate(&self, block: usize) -> bool {
+        self.0[self.section(block)].separate
+    }
+
+    /// The section block whose flow is at path.
+    pub fn section_at(&self, path: &str) -> Option<usize> {
+        (0..self.0.len()).find(|b| self.0[*b].parent == Some(ROOT) && self.0[*b].path == path)
     }
 
     /// The path of every flow pulled in, the flow being run first.
@@ -377,7 +404,8 @@ impl Expander<'_> {
             parent,
             required: raw.required,
             summary: raw.summary.clone().unwrap_or_else(|| raw.name.clone()),
-            stage: raw.stage.clone().unwrap_or_else(|| raw.name.clone()),
+            stage: raw.stage.clone().unwrap_or_default(),
+            separate: raw.separate,
         });
         self.stack.push(path.clone());
         for inc in raw.include.iter().map(|inc| flow_path(inc)) {
@@ -443,6 +471,9 @@ impl Expander<'_> {
         if !kept(s.if_.as_ref())? {
             return Ok(());
         }
+        if s.reads && s.run.is_none() {
+            return Err("`reads` only goes on a `run` step".into());
+        }
         let Some(envs) = narrow(envs, &s.envs) else { return Ok(()) };
         if let Some(used) = s.use_ {
             return self.expand(&used, &s.with, Some(block), &envs);
@@ -451,7 +482,7 @@ impl Expander<'_> {
             (Some(h), ..) => Kind::Http(Http { method: h.method.to_uppercase(), ..h }),
             (_, Some(query), ..) => Kind::Sql { query },
             (_, _, Some(message), ..) => Kind::Approve(Gate::author(message)),
-            (_, _, _, Some(command), ..) => Kind::Run { command },
+            (_, _, _, Some(command), ..) => Kind::Run { command, reads: s.reads },
             (_, _, _, _, Some(workflow), _) => Kind::Workflow(workflow),
             (.., Some(report)) => Kind::Report(report),
             _ => unreachable!("exactly one kind was checked above"),

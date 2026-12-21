@@ -52,8 +52,9 @@ pub enum Decision {
 pub fn add_gates(steps: Vec<Step>, blocks: &Blocks, policy: Gates) -> Vec<Step> {
     let mut steps = match policy {
         Gates::None => steps,
-        Gates::Plan => with_plan_gate(steps),
-        Gates::Section => with_section_gates(steps, blocks),
+        // A section that runs on its own is approved on its own.
+        Gates::Plan => with_plan_gate(with_section_gates(steps, blocks, |s| blocks.get(s).separate), blocks),
+        Gates::Section => with_section_gates(steps, blocks, |_| true),
         Gates::Step => with_write_gates(steps),
     };
     resolve_covers(&mut steps, blocks);
@@ -64,8 +65,9 @@ fn gate_step(name: &str, block: usize, scope: Scope, message: String) -> Step {
     Step::new(name, block, Kind::Approve(Gate { message, scope, covers: vec![] }))
 }
 
-fn with_plan_gate(mut steps: Vec<Step>) -> Vec<Step> {
-    let writes = steps.iter().filter(|s| s.is_write()).count();
+/// One gate for every write that run all does.
+fn with_plan_gate(mut steps: Vec<Step>, blocks: &Blocks) -> Vec<Step> {
+    let writes = steps.iter().filter(|s| s.is_write() && !blocks.separate(s.block)).count();
     if writes > 0 {
         let message = format!("{writes} write{} in this run. Approving lets all of them go ahead.", plural(writes));
         steps.insert(0, gate_step("approve plan", ROOT, Scope::Plan, message));
@@ -73,11 +75,17 @@ fn with_plan_gate(mut steps: Vec<Step>) -> Vec<Step> {
     steps
 }
 
-/// A gate in front of every section that writes, unless an `approve:` step already covers its writes.
-fn with_section_gates(steps: Vec<Step>, blocks: &Blocks) -> Vec<Step> {
+/// A gate in front of every section picked that writes, unless an `approve:` step already covers
+/// its writes.
+fn with_section_gates(steps: Vec<Step>, blocks: &Blocks, picked: impl Fn(usize) -> bool) -> Vec<Step> {
     let covered = covered_by_authors(&steps, blocks);
-    let unasked: BTreeSet<usize> =
-        steps.iter().enumerate().filter(|(i, s)| s.is_write() && !covered.contains(i)).map(|(_, s)| blocks.section(s.block)).collect();
+    let unasked: BTreeSet<usize> = steps
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| s.is_write() && !covered.contains(i))
+        .map(|(_, s)| blocks.section(s.block))
+        .filter(|section| picked(*section))
+        .collect();
     let mut out = Vec::with_capacity(steps.len() + unasked.len());
     let mut seen = BTreeSet::new();
     for step in steps {
@@ -129,7 +137,7 @@ fn covers(steps: &[Step], blocks: &Blocks, index: usize) -> Vec<usize> {
     let gate_block = steps[index].block;
     let later = index + 1..steps.len();
     match gate.scope {
-        Scope::Plan => later.filter(|j| steps[*j].is_write()).collect(),
+        Scope::Plan => later.filter(|j| steps[*j].is_write() && !blocks.separate(steps[*j].block)).collect(),
         Scope::Section => later.filter(|j| blocks.section(steps[*j].block) == gate_block).collect(),
         Scope::Author => later.filter(|j| blocks.within(steps[*j].block, gate_block)).collect(),
         Scope::Write => later.take(1).collect(),
@@ -174,6 +182,17 @@ mod tests {
     #[test]
     fn step_policy_asks_before_every_write() {
         assert_eq!(plan("prod"), ["GET /a", "approve write [2]", "POST /b", "approve [4]", "DELETE /c", "GET /d"]);
+    }
+
+    #[test]
+    fn a_command_that_only_reads_asks_nothing() {
+        let p = project(&[
+            ("project.yaml", PROJECT),
+            ("prs/9.yaml", "name: Nine\nsteps:\n  - {run: gh release view, reads: true}\n  - run: gh release edit\n"),
+        ]);
+        let f = Flow::load(&p, "prs/9", Some(p.env("prod").unwrap())).unwrap();
+        let names: Vec<&str> = f.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["gh release view", "approve write", "gh release edit"]);
     }
 
     #[test]

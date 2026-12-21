@@ -94,6 +94,8 @@ pub struct SavedRun {
     pub finished_at: Option<u64>,
     #[serde(default)]
     pub only: Option<usize>,
+    #[serde(default)]
+    pub section: Option<String>,
     pub status: Status,
     flow: SavedFlow,
     pub results: Vec<StepResult>,
@@ -139,6 +141,8 @@ pub struct RunSummary {
     pub finished_at: Option<u64>,
     /// The one step the run did, when it was run on its own.
     pub only: Option<usize>,
+    /// The section the run did, when it ran one on its own.
+    pub section: Option<String>,
     pub status: Status,
     pub passed: usize,
     pub failed: usize,
@@ -156,6 +160,7 @@ impl From<&SavedRun> for RunSummary {
             started_at: run.started_at,
             finished_at: run.finished_at,
             only: run.only,
+            section: run.section.clone(),
             status: run.status,
             passed: run.count(Status::Pass),
             failed: run.count(Status::Fail),

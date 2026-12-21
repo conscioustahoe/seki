@@ -255,3 +255,14 @@ body.setup #header .link, body.setup #header select, body.setup .env-label { dis
 .merge { display: flex; flex-direction: column; gap: 8px; padding: 4px 14px 14px; }
 .merge .row { display: flex; gap: 8px; align-items: center; }
 .merge-done { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--faint); }
+
+/* Above the board, in the order things happen: stages that run on their own, then the run bar
+   (run all, which run is shown, what the run asks for), then the board. */
+.before { margin: 0 0 16px; }
+.before-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin-top: 6px; }
+.run-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 0 12px; margin-bottom: 14px; }
+.run-bar .ask { padding: 0; gap: 6px 10px; align-items: center; }
+.run-bar .ask .hint { flex-basis: auto; }
+body.protected .ask-field input:placeholder-shown { border-color: var(--kincha); }
+.stage { cursor: pointer; }
+.stage .play { margin-top: 2px; opacity: 1; }

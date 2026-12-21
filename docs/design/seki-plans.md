@@ -164,6 +164,10 @@ When all four pass, **Squash and merge** is enabled. Seki checks them again on t
 
 A project's `release_env` (e.g. `prod`) is the environment a release plan opens on when it is picked in the sidebar, so its board shows what will run there. Other plans keep the environment picked last. A section whose flow names no `stage` joins the column of the section before it, instead of a column of its own.
 
+**Stages that run on their own.** A section whose flow sets `separate: true` is never part of run all: publishing a release can happen days before it is deployed. Such stages show first, above the run bar, each card with its own ▶; a run of one is kept as that card's latest run and does not replace the run on screen. Under `gates: plan` each gets its own section gate, and the plan gate covers only run all's writes. A `run` step marked `reads: true` (e.g. `gh release view`) is not a write and asks no approval.
+
+**The plan page, top to bottom, in the order things happen:** the title (name and file); the stages that run on their own; the run bar (run all, which run is shown, and what a run asks for, like a pasted session token); the board; then, for a PR plan, Merge.
+
 ### What a review is bound to
 
 An approval names the compiled plan's hash, the environment's config hash, the commit each tag and PR head pointed at, the reviewer, the time, and which sections were read. It stops being valid when:

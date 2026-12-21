@@ -46,20 +46,22 @@ function askHTML() {
   if (!asked.length) return "";
   const fields = asked.map((n) => `<label class="ask-field"><span class="mono">${esc(n)}</span>
     <input class="line" type="password" autocomplete="off" data-ask="${esc(n)}" value="${esc(answers()[n] || "")}" placeholder="paste for this run"></label>`).join("");
-  return `<div class="ask">${fields}<div class="hint">Sent with each run on ${esc(S.env)}, kept in this page only and never saved. Gone on reload.</div></div>`;
+  return `<div class="ask">${fields}<span class="hint">sent with each run on ${esc(S.env)}, kept in this page only, never saved</span></div>`;
 }
 
 // ---------- run history ----------
 
 const q = (params) => new URLSearchParams(params).toString();
-// The run a flow opens with: its newest run of every step, else its newest single step.
-const newest = (runs) => runs.find((r) => r.only == null) || runs[0];
+// A run of everything run all does: not one step, not a section that runs on its own.
+const fullRun = (r) => r.only == null && r.section == null;
+// The run a flow opens with: its newest full run, else its newest single step.
+const newest = (runs) => runs.find(fullRun) || runs.find((r) => r.section == null);
 
 // The newest run of each flow on the chosen environment, for the sidebar.
 async function loadLatest() {
   const runs = await getJSON(`/api/runs?${q({ env: S.env })}`).catch(() => []);
   S.latest = {};
-  for (const r of runs) if (r.only == null && !S.latest[r.flow]) S.latest[r.flow] = r;
+  for (const r of runs) if (fullRun(r) && !S.latest[r.flow]) S.latest[r.flow] = r;
 }
 
 // Runs saved before flows had blocks name each step's file in `from`: make each file a section.
@@ -94,8 +96,10 @@ async function loadFlow() {
     runs = await getJSON(`/api/runs?${q({ flow: S.path, env: S.env })}`).catch(() => []);
   }
   if (S.running) return; // a run started while this was loading: its own steps win
-  Object.assign(S, { flow, error, runs, run: null, stale: false, only: null, sel: -1 });
-  if (flow && runs.length) await showRun(newest(runs).id).catch((e) => { S.runError = e.message; });
+  Object.assign(S, { flow, error, runs, run: null, stale: false, only: null, sel: -1, sectionRuns: {} });
+  const opening = newest(runs);
+  if (flow && opening) await showRun(opening.id).catch((e) => { S.runError = e.message; });
+  if (flow) await loadSectionRuns();
   await loadLatest();
   localStorage.setItem("seki.env", S.env || "");
   localStorage.setItem("seki.flow", S.path || "");
@@ -112,6 +116,17 @@ async function openFlow(path) {
     return loadProject();
   }
   await loadFlow();
+}
+
+// The newest run of each section that runs on its own, for its card: a full run leaves it out.
+async function loadSectionRuns() {
+  const f = S.flow;
+  const sections = stages(f).filter((x) => x.separate);
+  for (const x of sections) {
+    const r = S.runs.find((r) => r.section === x.path);
+    const saved = r && (await getJSON(`/api/runs/${encodeURIComponent(r.id)}`).catch(() => null));
+    if (saved?.results.length === f.steps.length) S.sectionRuns[x.path] = saved;
+  }
 }
 
 // ---------- merge ----------
@@ -195,8 +210,8 @@ function runOption(r) {
   return `<option value="${esc(r.id)}" ${r.id === S.run?.id ? "selected" : ""}>${esc(when(r.started_at))} · ${what}${esc(runWord(r))}${counts ? ` · ${counts}` : ""}</option>`;
 }
 
-const runPickerHTML = () => S.runs.length
-  ? `<select id="runs" class="runs" title="runs of this flow on ${esc(S.env)}, newest first" ${S.running ? "disabled" : ""}>${S.runs.map(runOption).join("")}</select>` : "";
+const runPickerHTML = () => S.runs.some((r) => r.section == null)
+  ? `<select id="runs" class="runs" title="runs of this flow on ${esc(S.env)}, newest first" ${S.running ? "disabled" : ""}>${S.runs.filter((r) => r.section == null).map(runOption).join("")}</select>` : "";
 
 // ---------- render ----------
 
@@ -399,41 +414,52 @@ function stages(f) {
     if (!stage) {
       const own = key !== "cleanup" && key !== "plan";
       const title = own ? f.blocks[+key].title : key === "cleanup" ? "Cleanup" : "Plan";
-      if (own) column = f.blocks[+key].stage || column;
-      list.push((stage = { key, title, path: own ? f.blocks[+key].path : f.path, column: own ? column : null, steps: [] }));
+      const separate = own && f.blocks[+key].separate;
+      if (own && !separate) column = f.blocks[+key].stage || column;
+      const where = separate ? f.blocks[+key].stage || title : own ? column : null;
+      list.push((stage = { key, title, path: own ? f.blocks[+key].path : f.path, column: where, separate, steps: [] }));
     }
     stage.steps.push(i);
   });
   return list;
 }
 
+// The run a stage's results come from: its own newest run for one that runs on its own.
+const runOf = (stage) => (stage?.separate ? S.sectionRuns?.[stage.path] : S.run);
+
 // A stage's state from its steps' results: waiting, running and failed come first.
 function stageState(stage) {
-  const sts = stage.steps.map((i) => S.run?.results[i]?.status || "pending");
+  const run = runOf(stage);
+  const sts = stage.steps.map((i) => run?.results[i]?.status || "pending");
   for (const st of ["waiting", "running", "fail"]) if (sts.includes(st)) return st;
-  if (sts.every((st) => st === "skipped")) return S.run ? "skipped" : "pending";
+  if (sts.every((st) => st === "skipped")) return run ? "skipped" : "pending";
   if (sts.every((st) => st === "pass" || st === "skipped")) return "pass";
   return sts.some((st) => st !== "pending") ? "running" : "pending";
 }
 
 const STAGE_WORD = { pending: "not run", waiting: "waiting for you", running: "running", fail: "failed", pass: "passed", skipped: "skipped" };
 const STAGE_ICON = { pending: "ti-clock", waiting: "ti-hand-stop", running: "ti-loader-2", fail: "ti-x", pass: "ti-check", skipped: "ti-player-skip-forward" };
+// A stage's card. One that runs on its own has its own ▶ and says when it last ran.
 function stageCard(stage) {
+  const run = runOf(stage);
   const st = stageState(stage);
-  const done = stage.steps.filter((i) => ["pass", "fail", "skipped"].includes(S.run?.results[i]?.status)).length;
-  const failed = stage.steps.filter((i) => S.run?.results[i]?.status === "fail").length;
+  const done = stage.steps.filter((i) => ["pass", "fail", "skipped"].includes(run?.results[i]?.status)).length;
+  const failed = stage.steps.filter((i) => run?.results[i]?.status === "fail").length;
   const n = stage.steps.length;
-  return `<button class="stage ${st} ${stage.key === S.stage ? "sel" : ""}" data-act="stage" data-key="${esc(stage.key)}" title="${esc(stage.path)}">
-    <span class="stage-h"><span class="stage-t">${esc(stage.title)}</span><i class="ti ${STAGE_ICON[st]} ico ${st}" title="${STAGE_WORD[st]}" aria-label="${STAGE_WORD[st]}"></i></span>
-    <span class="quiet small">${S.run ? `${done} of ${n}${failed ? ` · ${failed} failed` : ""}` : `${n} step${n === 1 ? "" : "s"}`}</span>
-    <span class="bar"><i class="${st}" style="width:${n ? Math.round((done / n) * 100) : 0}%"></i></span></button>`;
+  const line = run ? `${done} of ${n}${failed ? ` · ${failed} failed` : ""}${stage.separate ? ` · ${when(run.started_at)}` : ""}` : `${n} step${n === 1 ? "" : "s"}`;
+  const play = stage.separate
+    ? `<button class="play" data-act="run-section" data-path="${esc(stage.path)}" ${S.running ? "disabled" : ""} title="run ${esc(stage.title)} on ${esc(S.env)}, on its own">▶</button>` : "";
+  return `<div class="stage ${st} ${stage.key === S.stage ? "sel" : ""}" role="button" tabindex="0" data-act="stage" data-key="${esc(stage.key)}" title="${esc(stage.path)}">
+    <span class="stage-h">${play}<span class="stage-t">${esc(stage.title)}</span><i class="ti ${STAGE_ICON[st]} ico ${st}" title="${STAGE_WORD[st]}" aria-label="${STAGE_WORD[st]}"></i></span>
+    <span class="quiet small">${line}</span>
+    <span class="bar"><i class="${st}" style="width:${n ? Math.round((done / n) * 100) : 0}%"></i></span></div>`;
 }
 
 // The board's columns, in run order: each flow's `stage`. The plan gate goes in the first column,
 // cleanup in the last.
 function columns(list) {
   const cols = [];
-  for (const stage of list.filter((x) => x.column != null)) {
+  for (const stage of list.filter((x) => x.column != null && !x.separate)) {
     const col = cols.find((c) => c.name === stage.column) || (cols.push({ name: stage.column, stages: [] }), cols[cols.length - 1]);
     col.stages.push(stage);
   }
@@ -465,35 +491,44 @@ function renderSteps() {
   if (hasMerge() && !S.stale) list.push({ key: "merge", title: "Merge", path: f.path, column: null, steps: [] });
   const board = list.length > 1;
   const shown = board ? shownStage(list) : null;
+  const run = runOf(shown);
   const indexes = shown ? shown.steps : f.steps.map((_, i) => i);
+  // A step of a stage that runs on its own runs with that stage, not on its own.
+  const playable = !S.running && !S.stale && !shown?.separate;
   const steps = indexes.map((i) => {
     const s = f.steps[i];
-    const r = S.run?.results[i];
+    const r = run?.results[i];
     const st = r?.status || "pending";
     return `<div class="step ${i === S.sel ? "sel" : ""}" data-act="step" data-i="${i}">
-      <div class="step-h"><button class="play" data-act="run" data-i="${i}" ${S.running || S.stale ? "disabled" : ""} title="${S.stale ? "this is the flow as it was: run all for the current one" : "run this step"}">▶</button><span class="num">${i + 1}</span><span class="kind ${s.kind}">${s.kind}</span><span>${esc(s.name)}</span>
-        <span class="spacer"></span><span class="st ${st}">${S.run ? st.replace("waiting", "waiting for approval") : ""}</span></div>
+      <div class="step-h"><button class="play" data-act="run" data-i="${i}" ${playable ? "" : "disabled"} title="${S.stale ? "this is the flow as it was: run all for the current one" : shown?.separate ? "runs with its stage" : "run this step"}">▶</button><span class="num">${i + 1}</span><span class="kind ${s.kind}">${s.kind}</span><span>${esc(s.name)}</span>
+        <span class="spacer"></span><span class="st ${st}">${run ? st.replace("waiting", "waiting for approval") : ""}</span></div>
       <div class="step-b">${stepDetail(s, r)} ${block(f, s).path !== f.path ? `<span class="quiet">· ${esc(block(f, s).path)}</span>` : ""}</div>
-      ${st === "skipped" && r?.skip ? `<div class="step-b quiet">${esc(skipText(r.skip, i))}</div>` : ""}${st === "waiting" ? waitHTML(f, s, i) : ""}
+      ${st === "skipped" && r?.skip ? `<div class="step-b quiet">${esc(skipText(r.skip, i))}</div>` : ""}${st === "waiting" ? waitHTML(f, s, i, run.id) : ""}
       ${i === S.sel ? outputHTML(s, r) : ""}</div>`;
   }).join("");
-  const play = `<button class="play all" data-act="run" ${S.running || !f.steps.length ? "disabled" : ""} title="run every step on ${esc(S.env)}">${S.running ? "running…" : "▶ run all"}</button>`;
+  // Top to bottom in the order things happen: what runs on its own, then the run, then after it.
+  const separate = list.filter((x) => x.separate);
+  const before = separate.length ? `<div class="before"><div class="col-h">${esc(separate[0].column)} · runs on its own, before run all</div>
+    <div class="before-cards">${separate.map(stageCard).join("")}</div></div>` : "";
+  const runnable = f.steps.some((s) => !f.blocks[sectionOf(f, s.block)]?.separate);
+  const play = `<button class="play all" data-act="run" ${S.running || !runnable ? "disabled" : ""} title="run every step on ${esc(S.env)}${separate.length ? `, except ${esc(separate[0].column)}` : ""}">${S.running && !S.runningSection ? "running…" : "▶ run all"}</button>`;
+  const runBar = `<div class="run-bar">${play}${runPickerHTML()}${askHTML()}</div>`;
   const cols = board ? columns(list) : [];
-  const boardHTML = board ? `<div class="board" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr))">${cols.map((c) => `<div class="col"><div class="col-h">${esc(c.name)}</div>${c.stages.map((x) => (x.key === "merge" ? mergeCard(x) : stageCard(x))).join("")}</div>`).join("")}</div>
-    <div class="stage-detail"><div class="stage-detail-h">${esc(shown.title)} ${shown.key === "merge" ? `<span class="quiet">once it passes on ${esc(S.project.merge_env)}</span>` : `<span class="mono quiet">${esc(shown.path)}.yaml</span>`}</div>` : "";
+  const boardHTML = board ? `<div class="board" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr))">${cols.map((c) => `<div class="col"><div class="col-h">${esc(c.name)}</div>${c.stages.map((x) => (x.key === "merge" ? mergeCard(x) : stageCard(x))).join("")}</div>`).join("")}</div>` : "";
+  const detail = board ? `<div class="stage-detail"><div class="stage-detail-h">${esc(shown.title)} ${shown.key === "merge" ? `<span class="quiet">once it passes on ${esc(S.project.merge_env)}</span>` : `<span class="mono quiet">${esc(shown.path)}.yaml</span>`}</div>` : "";
   const body = shown?.key === "merge" ? mergeHTML() : steps || '<div class="empty">no steps</div>';
-  $("#steps").innerHTML = `<div class="title-row"><h2>${esc(f.name)}</h2>${play}${runPickerHTML()}<span class="mono quiet">${esc(f.path)}.yaml</span></div>${askHTML()}${S.runError ? `<div class="err">${esc(S.runError)}</div>` : ""}${sum}${boardHTML}${body}${board ? "</div>" : ""}`;
+  $("#steps").innerHTML = `<div class="title-row"><h2>${esc(f.name)}</h2><span class="mono quiet">${esc(f.path)}.yaml</span></div>${before}${runBar}${S.runError ? `<div class="err">${esc(S.runError)}</div>` : ""}${sum}${boardHTML}${detail}${body}${board ? "</div>" : ""}`;
 }
 
 // A gate waiting for a decision: what approving lets through, and the three choices.
-function waitHTML(f, s, i) {
-  const writes = s.covers.filter((j) => f.steps[j].kind === "http" ? f.steps[j].method !== "GET" : ["run", "workflow"].includes(f.steps[j].kind) || (f.steps[j].kind === "report" && f.steps[j].slack));
+function waitHTML(f, s, i, runId) {
+  const writes = s.covers.filter((j) => f.steps[j].kind === "http" ? f.steps[j].method !== "GET" : (f.steps[j].kind === "run" && !f.steps[j].reads) || f.steps[j].kind === "workflow" || (f.steps[j].kind === "report" && f.steps[j].slack));
   const list = s.scope === "write" ? "" : `<ul class="covers">${writes.map((j) => `<li><span class="num">${j + 1}</span>${esc(f.steps[j].name)}</li>`).join("")}</ul>`;
   const skip = `skip ${s.covers.length} step${s.covers.length === 1 ? "" : "s"}`;
   return `<div class="wait"><div class="wait-row">waiting for approval${writes.length > 1 ? ` · ${writes.length} writes` : ""}<span class="spacer"></span>
-      <button class="link" data-act="decide" data-i="${i}" data-decision="reject" title="stop the run here">reject</button>
-      <button class="btn soft small" data-act="decide" data-i="${i}" data-decision="skip" title="leave out what this gate covers and go on">${skip}</button>
-      <button class="btn primary small" data-act="decide" data-i="${i}" data-decision="approve">Approve</button></div>${list}</div>`;
+      <button class="link" data-act="decide" data-run="${esc(runId)}" data-i="${i}" data-decision="reject" title="stop the run here">reject</button>
+      <button class="btn soft small" data-act="decide" data-run="${esc(runId)}" data-i="${i}" data-decision="skip" title="leave out what this gate covers and go on">${skip}</button>
+      <button class="btn primary small" data-act="decide" data-run="${esc(runId)}" data-i="${i}" data-decision="approve">Approve</button></div>${list}</div>`;
 }
 
 // How the run on screen went: when, how long, what it did, and Resume when it can go on.
@@ -543,17 +578,26 @@ function outputHTML(s, r) {
 
 // ---------- running ----------
 
-// Run every step, only one, or resume the run on screen. A single step reuses what earlier runs captured
-// and keeps their results on screen. A resumed run comes back with its earlier results.
-async function run(only, resume) {
+// Run every step, only one, one section that runs on its own, or resume the run on screen. A single
+// step reuses what earlier runs captured and keeps their results on screen. A resumed run comes back
+// with its earlier results. A section's run shows on its own card and leaves the run on screen alone.
+async function run(only, resume, section) {
   S.running = true;
   S.runError = "";
-  S.only = only;
-  if (only == null && !resume) S.run = null;
-  if (only == null) Object.assign(S, { follow: true, stage: null });
+  S.runningSection = section || null;
+  if (section) {
+    S.stage = stages(S.flow).find((x) => x.path === section)?.key;
+    S.sel = -1;
+  } else {
+    S.only = only;
+    if (only == null && !resume) S.run = null;
+    if (only == null) Object.assign(S, { follow: true, stage: null });
+  }
   render();
   try {
-    const body = resume ? { flow: S.path, env: S.env, resume, answers: answers() } : { flow: S.path, env: S.env, only, captured: only == null ? {} : S.run?.captured || {}, answers: answers() };
+    const body = section ? { flow: S.path, env: S.env, section, answers: answers() }
+      : resume ? { flow: S.path, env: S.env, resume, answers: answers() }
+      : { flow: S.path, env: S.env, only, captured: only == null ? {} : S.run?.captured || {}, answers: answers() };
     const res = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(await res.text());
     const reader = res.body.getReader();
@@ -574,29 +618,33 @@ async function run(only, resume) {
     S.runError = e.message;
   }
   S.running = false;
-  if (S.run?.id) {
+  S.runningSection = null;
+  if (S.run?.id || section) {
     S.runs = await getJSON(`/api/runs?${q({ flow: S.path, env: S.env })}`).catch(() => S.runs);
     await loadLatest();
   }
   render();
-  if (only == null) await loadMerge();
+  if (only == null && !section) await loadMerge();
 }
 
 function onEvent(ev) {
-  if (ev.type === "started") {
+  const section = S.runningSection;
+  if (ev.type === "started" && section) S.sectionRuns[section] = ev.run;
+  else if (ev.type === "started") {
     const old = S.only != null && S.run;
     S.flow = ev.run.flow;
     S.stale = false;
     S.run = old ? { ...ev.run, results: ev.run.results.map((r, i) => old.results[i] || r) } : ev.run;
   }
+  const target = section ? S.sectionRuns[section] : S.run;
   if (ev.type === "step") {
-    S.run.results[ev.index] = ev.result;
-    S.run.captured = ev.captured;
+    target.results[ev.index] = ev.result;
+    target.captured = ev.captured;
     if (ev.result.status !== "pending" && ev.result.status !== "skipped") S.sel = ev.index;
     const st = ev.result.status;
-    if (st === "waiting" || st === "fail" || (st === "running" && S.follow)) S.stage = stageKey(S.flow, ev.index);
+    if (!section && (st === "waiting" || st === "fail" || (st === "running" && S.follow))) S.stage = stageKey(S.flow, ev.index);
   }
-  if (ev.type === "done") Object.assign(S.run, { status: ev.status, finished_at: ev.finished_at, file: ev.file });
+  if (ev.type === "done") Object.assign(target, { status: ev.status, finished_at: ev.finished_at, file: ev.file });
   render();
 }
 
@@ -617,6 +665,7 @@ document.addEventListener("click", async (e) => {
   }
   if (act === "run") { e.stopPropagation(); return run(el.dataset.i == null ? null : +el.dataset.i); }
   if (act === "resume") { e.stopPropagation(); return run(null, S.run.id); }
+  if (act === "run-section") { e.stopPropagation(); return run(null, null, el.dataset.path); }
   if (act === "stage") { S.stage = el.dataset.key; S.follow = false; S.sel = -1; render(); }
   if (act === "step") { S.sel = S.sel === +el.dataset.i ? -1 : +el.dataset.i; render(); }
   if (act === "add") openAdd(el.dataset.kind);
@@ -627,7 +676,7 @@ document.addEventListener("click", async (e) => {
   if (act === "fold") { S.commonFolded = !S.commonFolded; renderFlows(); }
   if (act === "decide") {
     e.stopPropagation();
-    await fetch(`/api/runs/${encodeURIComponent(S.run.id)}/approve`, {
+    await fetch(`/api/runs/${encodeURIComponent(el.dataset.run)}/approve`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ index: +el.dataset.i, decision: el.dataset.decision }),
@@ -641,6 +690,7 @@ document.addEventListener("input", (e) => {
   if (e.target.dataset.ask) answers()[e.target.dataset.ask] = e.target.value;
 });
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches?.('[role="button"][data-act]')) e.target.click();
   if (e.target.id === "add-input" && e.key === "Enter") draftPlan();
   if (e.target.id === "add-input" && e.key === "Escape") { S.adding = false; renderFlows(); }
 });

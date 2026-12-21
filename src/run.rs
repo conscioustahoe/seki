@@ -80,6 +80,9 @@ pub struct Run {
     /// The commit the service repo's checkout was at when the run ended: what it tested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The section this run did, when it ran one on its own: its flow's path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,7 +112,10 @@ pub fn now() -> u64 {
 
 /// Which steps a run does.
 pub enum Selection<'a> {
+    /// Every step but those of sections that run on their own.
     All,
+    /// One section that runs on its own: the block's steps.
+    Section(usize),
     /// One step, with what earlier runs captured.
     Only(usize),
     /// Every step of an earlier run that did not pass, except those someone skipped at a gate.
@@ -122,7 +128,8 @@ impl Selection<'_> {
     /// For each step, whether this run does it. A step is done with the gates that cover it.
     pub fn steps(&self, flow: &Flow) -> Vec<bool> {
         let chosen: Vec<usize> = match self {
-            Selection::All => return vec![true; flow.steps.len()],
+            Selection::All => return flow.steps.iter().map(|s| !flow.blocks.separate(s.block)).collect(),
+            Selection::Section(block) => (0..flow.steps.len()).filter(|i| flow.section_of(*i) == *block).collect(),
             Selection::Only(index) => vec![*index],
             Selection::Resume(results) => redone(flow, results),
         };
@@ -207,7 +214,7 @@ impl Runner {
             Kind::Approve(gate) => return self.gate(index, gate).await,
             Kind::Http(h) => self.exec.http(h, vars, &self.idempotency_key(index)).await,
             Kind::Sql { query } => self.exec.sql(query, vars).await,
-            Kind::Run { command } => self.exec.command(command, vars).await,
+            Kind::Run { command, .. } => self.exec.command(command, vars).await,
             Kind::Workflow(w) => self.exec.workflow(w, vars).await,
             Kind::Report(r) => {
                 let text = report::slack_text(&self.run, index);
@@ -309,6 +316,23 @@ mod tests {
         assert_eq!(Selection::Only(1).steps(&f), [false, true, false]);
     }
 
+    #[test]
+    fn run_all_leaves_out_sections_that_run_on_their_own() {
+        let p = project(&[
+            ("project.yaml", "name: b\nenvironments:\n  - {name: prod, base_url: 'http://x', protected: true, gates: plan}\n"),
+            ("common/publish.yaml", "name: Publish\nseparate: true\nsteps:\n  - run: publish\n"),
+            ("common/deploy.yaml", "name: Deploy\nsteps:\n  - run: deploy\n"),
+            ("releases/r.yaml", "name: R\nsteps:\n  - use: common/publish\n  - use: common/deploy\n"),
+        ]);
+        let f = Flow::load(&p, "releases/r", Some(p.env("prod").unwrap())).unwrap();
+        let names: Vec<&str> = f.steps.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["approve plan", "approve section", "publish", "deploy"]);
+        assert_eq!(f.steps[0].gate().unwrap().covers, [3], "the plan gate is for run all's writes only");
+        assert_eq!(Selection::All.steps(&f), [true, false, false, true]);
+        let publish = f.blocks.section_at("common/publish").unwrap();
+        assert_eq!(Selection::Section(publish).steps(&f), [false, true, true, false]);
+    }
+
     fn runner(flow: Flow, selected: Vec<bool>) -> Runner {
         let env: crate::project::Env = serde_yaml::from_str("{name: prod, base_url: 'http://x'}").unwrap();
         let run = Run {
@@ -322,6 +346,7 @@ mod tests {
             status: Status::Running,
             captured: Vars::new(),
             commit: None,
+            section: None,
         };
         let file = crate::store::RunStore::new(std::sync::Arc::new(crate::db::tests::db()), "shop").create("test-run");
         let (events, _) = mpsc::channel(1);

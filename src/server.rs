@@ -304,6 +304,9 @@ struct RunRequest {
     /// Run only this step, using values captured by an earlier run.
     #[serde(default)]
     only: Option<usize>,
+    /// Run only this section, the path of a flow that runs on its own.
+    #[serde(default)]
+    section: Option<String>,
     #[serde(default)]
     captured: Vars,
     /// Go on with this earlier run: redo what did not pass, keep the rest.
@@ -324,10 +327,15 @@ struct Prepared {
 
 /// A new run of flow, of every step or only one.
 fn fresh(runs: &RunStore, flow: Flow, env: &Env, req: RunRequest) -> Result<Prepared, ApiError> {
-    let selection = match req.only {
-        Some(i) if i >= flow.steps.len() => return Err(bad(format!("{} has no step {}", flow.path, i + 1))),
-        Some(i) => Selection::Only(i),
-        None => Selection::All,
+    let selection = match (req.only, req.section.as_deref()) {
+        (Some(_), Some(_)) => return Err(bad("pick one of only and section".into())),
+        (Some(i), _) if i >= flow.steps.len() => return Err(bad(format!("{} has no step {}", flow.path, i + 1))),
+        (Some(i), _) => Selection::Only(i),
+        (None, Some(path)) => match flow.blocks.section_at(path) {
+            Some(block) if flow.blocks.get(block).separate => Selection::Section(block),
+            _ => return Err(bad(format!("{} has no section {path} that runs on its own", flow.path))),
+        },
+        (None, None) => Selection::All,
     };
     let selected = selection.steps(&flow);
     let id = format!("{}-{}", run::now(), &uuid::Uuid::new_v4().to_string()[..8]);
@@ -343,6 +351,7 @@ fn fresh(runs: &RunStore, flow: Flow, env: &Env, req: RunRequest) -> Result<Prep
         status: Status::Running,
         captured: env.vars().into_iter().chain(req.captured).collect(),
         commit: None,
+        section: req.section,
     };
     Ok(Prepared { run, file, selected, progress: Progress::default() })
 }
@@ -369,6 +378,7 @@ fn resumed(runs: &RunStore, flow: Flow, env: &Env, id: &str) -> Result<Prepared,
         results,
         captured: saved.captured.into_iter().chain(env.vars()).collect(),
         commit: None,
+        section: None,
     };
     Ok(Prepared { run, file, selected, progress })
 }
