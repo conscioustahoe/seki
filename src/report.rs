@@ -60,6 +60,7 @@ mod tests {
             status: Status::Running,
             results,
             captured,
+            commit: None,
         };
         assert_eq!(slack_text(&run, 5), "✅ v1 released to prod\n• Deployed, DB at abc ✓\n• #1 a fix ✓\n3 checks passed");
     }

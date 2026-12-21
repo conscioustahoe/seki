@@ -8,7 +8,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ENTITIES[c]);
 const S = { project: null, env: localStorage.getItem("seki.env"), path: localStorage.getItem("seki.flow"), flow: null, error: "", run: null, sel: 0, running: false, commonFolded: true, runs: [], latest: {} };
 
 const env = () => S.project?.environments.find((e) => e.name === S.env);
-// Step counts in the sidebar are for the chosen environment.
+// The sidebar marks plans that do not compile for the chosen environment.
 const projectURL = () => `/api/project${S.env ? `?env=${encodeURIComponent(S.env)}` : ""}`;
 
 async function getJSON(url) {
@@ -100,6 +100,71 @@ async function loadFlow() {
   localStorage.setItem("seki.env", S.env || "");
   localStorage.setItem("seki.flow", S.path || "");
   render();
+  await loadMerge();
+}
+
+// ---------- merge ----------
+
+// A PR plan ends in a merge stage when the project names the environment it must pass on.
+const hasMerge = () => Boolean(S.project?.merge_env && S.flow && S.path?.startsWith("prs/"));
+
+// The PR plan's pull request and its merge checks, from GitHub, for the merge stage.
+async function loadMerge() {
+  if (!hasMerge()) { S.merge = null; return; }
+  const path = S.path;
+  S.merge = { ...S.merge, busy: true };
+  render();
+  const merge = await getJSON(`/api/merge?${q({ flow: path })}`).catch((e) => ({ error: e.message }));
+  if (S.path === path) { S.merge = merge; render(); }
+}
+
+async function mergePR() {
+  const path = S.path;
+  S.merge = { ...S.merge, busy: true, merging: true };
+  render();
+  const res = await fetch("/api/merge", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ flow: path }) });
+  const done = res.ok ? await res.json() : { error: await res.text() };
+  await loadMerge();
+  if (S.path === path) { S.merge = { ...S.merge, result: done }; render(); }
+}
+
+// merged, ready, waiting (some check not passed), checking or failed to check.
+function mergeState() {
+  const m = S.merge;
+  if (!m || m.busy) return "running";
+  if (m.error) return "fail";
+  if (m.pr.state === "MERGED") return "pass";
+  return m.ready ? "ready" : "pending";
+}
+
+const MERGE_WORD = { running: "checking…", fail: "could not check", pass: "merged", ready: "ready to merge", pending: "not ready" };
+const MERGE_ICON = { running: "ti-loader-2", fail: "ti-x", pass: "ti-check", ready: "ti-git-merge", pending: "ti-clock" };
+function mergeCard(stage) {
+  const st = mergeState();
+  const checks = S.merge?.checks || [];
+  const ok = checks.filter((c) => c.state === "ok").length;
+  const line = st === "pending" ? `${ok} of ${checks.length} checks` : MERGE_WORD[st];
+  return `<button class="stage ${st === "fail" ? "fail" : ""} ${stage.key === S.stage ? "sel" : ""}" data-act="stage" data-key="merge" title="merge the pull request">
+    <span class="stage-h"><span class="stage-t">${esc(stage.title)}</span><i class="ti ${MERGE_ICON[st]} ico ${st}" title="${MERGE_WORD[st]}" aria-label="${MERGE_WORD[st]}"></i></span>
+    <span class="quiet small">${line}</span>
+    <span class="bar"><i class="pass" style="width:${checks.length ? Math.round((ok / checks.length) * 100) : 0}%"></i></span></button>`;
+}
+
+// The merge stage's detail: the pull request, each check, and the button that merges it.
+function mergeHTML() {
+  const m = S.merge;
+  if (!m || (m.busy && !m.pr)) return `<div class="merge quiet small">checking the pull request…</div>`;
+  if (m.error) return `<div class="merge"><div class="err">${esc(m.error)}</div><button class="btn soft small" data-act="merge-check">Check again</button></div>`;
+  const pr = m.pr;
+  const result = m.result?.error ? `<div class="err">${esc(m.result.error)}</div>`
+    : m.result ? `<ul class="merge-done">${m.result.done.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : "";
+  const merged = pr.state === "MERGED";
+  const action = merged ? `<span class="quiet small">merged into ${esc(pr.base)}</span>`
+    : `<button class="btn primary small" data-act="merge" ${m.ready && !m.busy ? "" : "disabled"}>${m.merging ? "merging…" : `Squash and merge into ${esc(pr.base)}`}</button>`;
+  return `<div class="merge">
+    <div><a href="${esc(pr.url)}" target="_blank" rel="noopener">#${esc(pr.number)}</a> ${esc(pr.title)} <span class="quiet">→ ${esc(pr.base)}</span></div>
+    ${checksHTML(m.checks)}
+    <div class="row">${action}<button class="btn soft small" data-act="merge-check" ${m.busy ? "disabled" : ""}>Check again</button></div>${result}</div>`;
 }
 
 const when = (secs) => new Date(secs * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -360,7 +425,7 @@ function columns(list) {
   }
   if (!cols.length) cols.push({ name: "", stages: [] });
   list.filter((x) => x.key === "plan").forEach((x) => cols[0].stages.unshift(x));
-  list.filter((x) => x.key === "cleanup").forEach((x) => cols[cols.length - 1].stages.push(x));
+  list.filter((x) => x.key === "cleanup" || x.key === "merge").forEach((x) => cols[cols.length - 1].stages.push(x));
   return cols;
 }
 
@@ -383,6 +448,7 @@ function renderSteps() {
   if (!f) { $("#steps").innerHTML = S.error ? `<div class="err">${esc(S.error)}</div>` : `<div class="empty">${emptyText()}</div>`; return; }
   const sum = runSumHTML();
   const list = stages(f);
+  if (hasMerge() && !S.stale) list.push({ key: "merge", title: "Merge", path: f.path, column: null, steps: [] });
   const board = list.length > 1;
   const shown = board ? shownStage(list) : null;
   const indexes = shown ? shown.steps : f.steps.map((_, i) => i);
@@ -399,9 +465,10 @@ function renderSteps() {
   }).join("");
   const play = `<button class="play all" data-act="run" ${S.running || !f.steps.length ? "disabled" : ""} title="run every step on ${esc(S.env)}">${S.running ? "running…" : "▶ run all"}</button>`;
   const cols = board ? columns(list) : [];
-  const boardHTML = board ? `<div class="board" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr))">${cols.map((c) => `<div class="col"><div class="col-h">${esc(c.name)}</div>${c.stages.map(stageCard).join("")}</div>`).join("")}</div>
-    <div class="stage-detail"><div class="stage-detail-h">${esc(shown.title)} <span class="mono quiet">${esc(shown.path)}.yaml</span></div>` : "";
-  $("#steps").innerHTML = `<div class="title-row"><h2>${esc(f.name)}</h2>${play}${runPickerHTML()}<span class="mono quiet">${esc(f.path)}.yaml</span></div>${askHTML()}${S.runError ? `<div class="err">${esc(S.runError)}</div>` : ""}${sum}${boardHTML}${steps || '<div class="empty">no steps</div>'}${board ? "</div>" : ""}`;
+  const boardHTML = board ? `<div class="board" style="grid-template-columns: repeat(${cols.length}, minmax(0, 1fr))">${cols.map((c) => `<div class="col"><div class="col-h">${esc(c.name)}</div>${c.stages.map((x) => (x.key === "merge" ? mergeCard(x) : stageCard(x))).join("")}</div>`).join("")}</div>
+    <div class="stage-detail"><div class="stage-detail-h">${esc(shown.title)} ${shown.key === "merge" ? `<span class="quiet">once it passes on ${esc(S.project.merge_env)}</span>` : `<span class="mono quiet">${esc(shown.path)}.yaml</span>`}</div>` : "";
+  const body = shown?.key === "merge" ? mergeHTML() : steps || '<div class="empty">no steps</div>';
+  $("#steps").innerHTML = `<div class="title-row"><h2>${esc(f.name)}</h2>${play}${runPickerHTML()}<span class="mono quiet">${esc(f.path)}.yaml</span></div>${askHTML()}${S.runError ? `<div class="err">${esc(S.runError)}</div>` : ""}${sum}${boardHTML}${body}${board ? "</div>" : ""}`;
 }
 
 // A gate waiting for a decision: what approving lets through, and the three choices.
@@ -498,6 +565,7 @@ async function run(only, resume) {
     await loadLatest();
   }
   render();
+  if (only == null) await loadMerge();
 }
 
 function onEvent(ev) {
@@ -524,7 +592,7 @@ document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) return;
   const act = el.dataset.act;
-  if (act === "flow" && !S.running) { Object.assign(S, { view: "flow", path: el.dataset.path, stage: null }); await loadFlow(); }
+  if (act === "flow" && !S.running) { Object.assign(S, { view: "flow", path: el.dataset.path, stage: null, merge: null }); await loadFlow(); }
   if (act === "resources") { S.view = S.view === "resources" ? "flow" : "resources"; render(); }
   if (act === "settings") { if (S.view === "settings") { S.view = "flow"; render(); } else await openSettings(); }
   if (act === "copy") {
@@ -540,6 +608,8 @@ document.addEventListener("click", async (e) => {
   if (act === "add") openAdd(el.dataset.kind);
   if (act === "add-cancel") { Object.assign(S, { adding: false, addError: "" }); renderFlows(); }
   if (act === "draft") await draftPlan();
+  if (act === "merge") await mergePR();
+  if (act === "merge-check") await loadMerge();
   if (act === "fold") { S.commonFolded = !S.commonFolded; renderFlows(); }
   if (act === "decide") {
     e.stopPropagation();

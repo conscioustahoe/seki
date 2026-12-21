@@ -28,7 +28,7 @@ pub enum State {
     Unset,
 }
 
-fn check(name: &'static str, state: State, detail: impl Into<String>) -> Check {
+pub fn check(name: &'static str, state: State, detail: impl Into<String>) -> Check {
     Check { name, state, detail: detail.into() }
 }
 
@@ -108,13 +108,7 @@ pub async fn check_github(checkout: &Path, repo: Option<&str>) -> Vec<Check> {
 }
 
 async fn gh(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let out = tokio::process::Command::new("gh").args(args).current_dir(dir).output().await.map_err(|e| format!("gh: {e}"))?;
-    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-    if out.status.success() {
-        Ok(text(&out.stdout))
-    } else {
-        Err(text(&out.stderr).lines().last().unwrap_or("gh failed").to_string())
-    }
+    crate::github::gh(dir, args).await.map(|out| out.trim().to_string())
 }
 
 #[cfg(test)]

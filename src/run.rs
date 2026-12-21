@@ -77,6 +77,9 @@ pub struct Run {
     pub status: Status,
     pub results: Vec<StepResult>,
     pub captured: Vars,
+    /// The commit the service repo's checkout was at when the run ended: what it tested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +163,7 @@ impl Runner {
         self.run.status = if failed { Status::Fail } else { Status::Pass };
         let finished_at = now();
         self.run.finished_at = Some(finished_at);
+        self.run.commit = crate::git::head(&self.exec.repo).await;
         self.save();
         let file = self.file.location();
         let _ = self.events.send(Event::Done { status: self.run.status, finished_at, file }).await;
@@ -317,6 +321,7 @@ mod tests {
             only: None,
             status: Status::Running,
             captured: Vars::new(),
+            commit: None,
         };
         let file = crate::store::RunStore::new(std::sync::Arc::new(crate::db::tests::db()), "shop").create("test-run");
         let (events, _) = mpsc::channel(1);

@@ -233,12 +233,7 @@ impl Executor {
 
     /// gh with args in the service repo: its output, or why it failed.
     async fn gh(&self, args: &[&str]) -> Result<String, String> {
-        let out = tokio::process::Command::new("gh").args(args).current_dir(&self.repo).output().await.map_err(|e| format!("gh: {e}"))?;
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        match out.status.success() {
-            true => Ok(stdout),
-            false => Err(format!("gh {}: {}{}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim(), stdout.trim())),
-        }
+        crate::github::gh(&self.repo, args).await
     }
 }
 

@@ -147,6 +147,19 @@ Per-write gates are replaced by one review, and the review is made easy to do pr
 
 **Resume.** A failed or cut-off run resumes on the same version. Passed steps keep their captures. Steps whose outcome was unknown are settled by their write class. The resume reuses the review if it is still valid. Otherwise the brief shows only the steps the resume will do. Steps that capture secrets run again, as they do today, because secrets are never stored.
 
+### Merge: a PR plan ends in its pull request
+
+A PR plan's board ends in a **Merge** stage, after Cleanup, when the project sets `merge_env` (the environment the PR must pass on, e.g. `local`). The stage shows four checks, from seki's runs and from GitHub through `gh`:
+
+| Check | Passes when |
+|---|---|
+| Tested | The plan's latest full run on `merge_env` passed, and the checkout was at the PR's current head when it ended. Each run records that commit; a push after the run means running it again. |
+| Approved | GitHub's review decision is approved. |
+| CI | Every check on the PR has passed (skipped and neutral count as passed); none is still running. |
+| Mergeable | The PR is open, not a draft, and GitHub says it merges cleanly into its base. |
+
+When all four pass, **Squash and merge** is enabled. Seki checks them again on the server, then squash-merges with `--match-head-commit`, so GitHub refuses if a commit landed after the checks. It then checks out the base branch, pulls it, and deletes the PR branch's local copy if it is at the merged commit. GitHub deletes the remote branch on its own, where the repo is set up to.
+
 ### What a review is bound to
 
 An approval names the compiled plan's hash, the environment's config hash, the commit each tag and PR head pointed at, the reviewer, the time, and which sections were read. It stops being valid when:

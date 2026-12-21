@@ -23,14 +23,18 @@ use crate::db::Db;
 use crate::exec::Executor;
 use crate::flow::Flow;
 use crate::gate::Decision;
+use crate::git;
+use crate::github;
 use crate::import::{inspect, new_project};
 use crate::machine::Machine;
+use crate::merge::{self, Readiness, Tested};
 use crate::plans::{self, Heads};
 use crate::progress::Progress;
 use crate::project::{Env, Project};
 use crate::projects::{self, ProjectRecord};
 use crate::release::{pr_numbers, pr_stub_yaml, release_yaml};
 use crate::run::{self, Run, Runner, Selection, Status, StepResult};
+use crate::runs;
 use crate::secrets::{load_secrets, secrets_path, set_secret, with_answers, Secrets};
 use crate::setup::{check_env, check_github, psql_commands};
 use crate::store::{RunEntry, RunStore, RunSummary};
@@ -117,6 +121,7 @@ pub async fn serve(project: Option<&str>) -> Result<(), String> {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/releases", post(add_release))
         .route("/api/prs", post(add_pr))
+        .route("/api/merge", get(merge_status).post(merge_pr))
         .route("/api/runs", get(list_runs).post(start_run))
         .route("/api/runs/{id}", get(get_run))
         .route("/api/runs/{id}/approve", post(approve))
@@ -275,6 +280,7 @@ async fn get_project(State(state): State<AppState>, Query(q): Query<ProjectQuery
         "checkout": record.checkout,
         "environments": project.environments,
         "resource_kinds": project.resource_kinds,
+        "merge_env": project.merge_env,
         "flows": flows,
     })))
 }
@@ -335,6 +341,7 @@ fn fresh(runs: &RunStore, flow: Flow, env: &Env, req: RunRequest) -> Result<Prep
         only: req.only,
         status: Status::Running,
         captured: env.vars().into_iter().chain(req.captured).collect(),
+        commit: None,
     };
     Ok(Prepared { run, file, selected, progress: Progress::default() })
 }
@@ -360,6 +367,7 @@ fn resumed(runs: &RunStore, flow: Flow, env: &Env, id: &str) -> Result<Prepared,
         status: Status::Running,
         results,
         captured: saved.captured.into_iter().chain(env.vars()).collect(),
+        commit: None,
     };
     Ok(Prepared { run, file, selected, progress })
 }
@@ -455,11 +463,7 @@ struct ReleaseRequest {
 
 /// gh in the service repo, as JSON.
 async fn gh(repo: &std::path::Path, args: &[&str]) -> Result<Value, ApiError> {
-    let out = tokio::process::Command::new("gh").args(args).current_dir(repo).output().await.map_err(|e| bad(format!("gh: {e}")))?;
-    if !out.status.success() {
-        return Err(bad(format!("gh {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim())));
-    }
-    serde_json::from_slice(&out.stdout).map_err(|e| bad(format!("gh output: {e}")))
+    github::gh_json(repo, args).await.map_err(bad)
 }
 
 /// Draft releases/<tag> from the GitHub release, plus a stub for each PR that has no plan yet, as
@@ -518,6 +522,60 @@ async fn add_pr(State(state): State<AppState>, Json(req): Json<PrRequest>) -> Re
     state.db.write(|tx| plans::put(tx, record.name(), &path, &source, "+ PR")).map_err(bad)?;
     tracing::info!(path, "drafted PR plan");
     Ok(Json(json!({ "path": path })))
+}
+
+#[derive(Deserialize)]
+struct MergeQuery {
+    flow: String,
+}
+
+/// A PR plan's pull request and whether seki can merge it, as the merge stage shows them.
+struct MergeState {
+    record: ProjectRecord,
+    pr: github::PullRequest,
+    readiness: Readiness,
+}
+
+/// The pull request of PR plan path, and how it stands against the project's merge checks.
+async fn merge_state(state: &AppState, path: &str) -> Result<MergeState, ApiError> {
+    let record = state.record()?;
+    let env = record.settings.merge_env.clone().ok_or(bad("the project sets no merge_env".into()))?;
+    let number = merge::pr_number(path).ok_or(bad(format!("{path} is not a PR plan")))?;
+    let pr = github::pull_request(&record.checkout, number).await.map_err(bad)?;
+    let latest =
+        state.db.read(|tx| runs::of_plan(tx, record.name(), path, &env)).map_err(bad)?.into_iter().find(|r| r.saved["only"].is_null());
+    let commit = latest.as_ref().and_then(|r| r.saved["commit"].as_str());
+    let tested = Tested { env: &env, latest: latest.as_ref().map(|r| (r.status.as_str(), commit)) };
+    let readiness = merge::readiness(&pr, &tested);
+    Ok(MergeState { record, pr, readiness })
+}
+
+fn merge_json(s: &MergeState) -> Value {
+    let pr = &s.pr;
+    json!({
+        "env": s.record.settings.merge_env,
+        "pr": { "number": pr.number, "title": pr.title, "url": pr.url, "state": pr.state, "base": pr.base_ref_name, "head": pr.head_ref_oid },
+        "checks": s.readiness.checks,
+        "ready": s.readiness.ready,
+    })
+}
+
+async fn merge_status(State(state): State<AppState>, Query(q): Query<MergeQuery>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(merge_json(&merge_state(&state, &q.flow).await?)))
+}
+
+/// Squash-merge a PR plan's pull request once every merge check passes, then put the checkout
+/// back on the base branch. The checks are run again here, not taken from the page.
+async fn merge_pr(State(state): State<AppState>, Json(q): Json<MergeQuery>) -> Result<Json<Value>, ApiError> {
+    let s = merge_state(&state, &q.flow).await?;
+    if !s.readiness.ready {
+        return Err((StatusCode::CONFLICT, format!("#{} is not ready to merge", s.pr.number)));
+    }
+    let (checkout, pr) = (&s.record.checkout, &s.pr);
+    github::squash_merge(checkout, pr.number, &pr.head_ref_oid).await.map_err(bad)?;
+    tracing::info!(pr = pr.number, "merged");
+    let done = git::tidy_after_merge(checkout, &pr.base_ref_name, &pr.head_ref_name, &pr.head_ref_oid).await;
+    Ok(Json(json!({ "merged": pr.number, "done": done })))
 }
 
 /// Run a seki command for the CLI, which cannot open the database while this server has it.

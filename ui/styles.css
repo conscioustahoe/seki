@@ -197,7 +197,7 @@ pre.raw { margin: 0; padding: 12px 14px; background: var(--paper-2); border-radi
 .stage-t { flex: 1; font-weight: 500; font-size: 13px; overflow-wrap: anywhere; }
 .stage .ico { font-size: 16px; line-height: 1.3; }
 .ico.pass { color: var(--matcha); } .ico.running { color: var(--ai); } .ico.waiting { color: var(--kincha); }
-.ico.fail { color: var(--shu); } .ico.pending, .ico.skipped { color: var(--faint); }
+.ico.fail { color: var(--shu); } .ico.pending, .ico.skipped { color: var(--faint); } .ico.ready { color: var(--matcha); }
 .ico.running { animation: spin 1.2s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .bar { height: 4px; border-radius: 2px; background: var(--paper-3); margin-top: 8px; overflow: hidden; }
@@ -250,3 +250,8 @@ input.line.key { min-width: 140px; font-family: var(--mono); }
 .setup { max-width: 560px; margin: 40px auto; }
 body.setup #flows { display: none; }
 body.setup #header .link, body.setup #header select, body.setup .env-label { display: none; }
+
+/* The merge stage of a PR plan. */
+.merge { display: flex; flex-direction: column; gap: 8px; padding: 4px 14px 14px; }
+.merge .row { display: flex; gap: 8px; align-items: center; }
+.merge-done { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--faint); }

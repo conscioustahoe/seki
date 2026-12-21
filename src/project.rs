@@ -153,6 +153,10 @@ pub struct Project {
     /// Kinds not listed come after, under their own name.
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub resource_kinds: serde_json::Map<String, Value>,
+    /// The environment where a PR plan must pass, at the PR's head, before seki offers to merge
+    /// the pull request. Unset: PR plans have no merge stage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_env: Option<String>,
     #[serde(skip)]
     pub dir: PathBuf,
 }
@@ -218,6 +222,7 @@ impl Project {
             auth: BTreeMap::new(),
             release: ReleaseSettings::default(),
             resource_kinds: serde_json::Map::new(),
+            merge_env: None,
             dir: PathBuf::new(),
         }
     }
@@ -238,6 +243,9 @@ impl Project {
         let names: Vec<&str> = self.environments.iter().map(|e| e.name.as_str()).collect();
         if let Some(name) = names.iter().enumerate().find(|(i, n)| names[..*i].contains(n)).map(|(_, n)| n) {
             return Err(format!("two environments are called `{name}`"));
+        }
+        if let Some(name) = self.merge_env.as_deref().filter(|n| !names.contains(n)) {
+            return Err(format!("merge_env: no environment `{name}`"));
         }
         self.environments.iter().try_for_each(Env::check)
     }
