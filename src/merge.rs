@@ -26,7 +26,7 @@ pub struct Readiness {
 
 pub fn readiness(pr: &PullRequest, tested: &Tested) -> Readiness {
     let checks = vec![tested_check(pr, tested), approved(pr), ci(&pr.status_check_rollup), mergeable(pr)];
-    let ready = checks.iter().all(|c| c.state == State::Ok);
+    let ready = pr.state == "OPEN" && checks.iter().all(|c| c.state == State::Ok);
     Readiness { checks, ready }
 }
 
@@ -95,7 +95,7 @@ fn mergeable(pr: &PullRequest) -> Check {
     let base = &pr.base_ref_name;
     let fail = |why: String| check("Mergeable", State::Fail, why);
     match (pr.state.as_str(), pr.is_draft, pr.mergeable.as_str(), pr.merge_state_status.as_str()) {
-        ("MERGED", ..) => fail(format!("already merged into {base}")),
+        ("MERGED", ..) => check("Mergeable", State::Ok, format!("merged into {base}")),
         ("CLOSED", ..) => fail("the PR is closed".into()),
         (_, true, ..) => fail("the PR is a draft".into()),
         (_, _, "CONFLICTING", _) | (.., "DIRTY") => fail(format!("it conflicts with {base}")),
@@ -162,6 +162,16 @@ mod tests {
         let r = readiness(&p, &passed_at("abc123456789"));
         let failed: Vec<_> = r.checks.iter().filter(|c| c.state != State::Ok).map(|c| c.detail.as_str()).collect();
         assert_eq!(failed, ["waiting for an approving review", "still running: deploy", "it is behind main: update the branch"]);
+    }
+
+    #[test]
+    fn a_merged_pr_reads_as_merged_not_ready() {
+        let mut p = pr();
+        p.state = "MERGED".into();
+        let r = readiness(&p, &passed_at("abc123456789"));
+        assert!(!r.ready);
+        assert!(r.checks.iter().all(|c| c.state == State::Ok));
+        assert_eq!(r.checks[3].detail, "merged into main");
     }
 
     #[test]
