@@ -157,6 +157,10 @@ pub struct Project {
     /// the pull request. Unset: PR plans have no merge stage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_env: Option<String>,
+    /// The environment a release plan opens on in the UI, e.g. `prod`. Unset: it opens on the
+    /// environment picked last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_env: Option<String>,
     #[serde(skip)]
     pub dir: PathBuf,
 }
@@ -223,6 +227,7 @@ impl Project {
             release: ReleaseSettings::default(),
             resource_kinds: serde_json::Map::new(),
             merge_env: None,
+            release_env: None,
             dir: PathBuf::new(),
         }
     }
@@ -244,8 +249,10 @@ impl Project {
         if let Some(name) = names.iter().enumerate().find(|(i, n)| names[..*i].contains(n)).map(|(_, n)| n) {
             return Err(format!("two environments are called `{name}`"));
         }
-        if let Some(name) = self.merge_env.as_deref().filter(|n| !names.contains(n)) {
-            return Err(format!("merge_env: no environment `{name}`"));
+        for (setting, env) in [("merge_env", &self.merge_env), ("release_env", &self.release_env)] {
+            if let Some(name) = env.as_deref().filter(|n| !names.contains(n)) {
+                return Err(format!("{setting}: no environment `{name}`"));
+            }
         }
         self.environments.iter().try_for_each(Env::check)
     }

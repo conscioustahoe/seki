@@ -160,6 +160,10 @@ A PR plan's board ends in a **Merge** stage, after Cleanup, when the project set
 
 When all four pass, **Squash and merge** is enabled. Seki checks them again on the server, then squash-merges through GitHub's asynchronous merge API (the one stacked PRs need) with the tested head as `sha`, so a commit pushed after the checks cancels the merge. It waits up to two minutes for the merge to end; a base branch with a merge queue takes the PR into the queue instead. It then checks out the base branch, pulls it, and deletes the PR branch's local copy if it is at the merged commit. GitHub deletes the remote branch on its own, where the repo is set up to.
 
+### Releases open on the release environment
+
+A project's `release_env` (e.g. `prod`) is the environment a release plan opens on when it is picked in the sidebar, so its board shows what will run there. Other plans keep the environment picked last. A section whose flow names no `stage` joins the column of the section before it, instead of a column of its own.
+
 ### What a review is bound to
 
 An approval names the compiled plan's hash, the environment's config hash, the commit each tag and PR head pointed at, the reviewer, the time, and which sections were read. It stops being valid when:

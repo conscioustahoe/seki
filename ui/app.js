@@ -103,6 +103,17 @@ async function loadFlow() {
   await loadMerge();
 }
 
+// A release opens on the project's release environment; any other plan on the one picked last.
+async function openFlow(path) {
+  Object.assign(S, { view: "flow", path, stage: null, merge: null });
+  const release = S.project?.release_env;
+  if (path.startsWith("releases/") && release && release !== S.env) {
+    S.env = release;
+    return loadProject();
+  }
+  await loadFlow();
+}
+
 // ---------- merge ----------
 
 // A PR plan ends in a merge stage when the project names the environment it must pass on.
@@ -378,15 +389,18 @@ const stageKey = (f, i) => {
   const guardsCleanup = s.kind === "approve" && s.covers?.length && s.covers.every((j) => f.steps[j].finally);
   return s.finally || guardsCleanup ? "cleanup" : "plan";
 };
+// A section whose flow names no stage goes in the column of the section before it.
 function stages(f) {
   const list = [];
+  let column = "";
   f.steps.forEach((s, i) => {
     const key = stageKey(f, i);
     let stage = list.find((x) => x.key === key);
     if (!stage) {
       const own = key !== "cleanup" && key !== "plan";
       const title = own ? f.blocks[+key].title : key === "cleanup" ? "Cleanup" : "Plan";
-      list.push((stage = { key, title, path: own ? f.blocks[+key].path : f.path, column: own ? f.blocks[+key].stage || title : null, steps: [] }));
+      if (own) column = f.blocks[+key].stage || column;
+      list.push((stage = { key, title, path: own ? f.blocks[+key].path : f.path, column: own ? column : null, steps: [] }));
     }
     stage.steps.push(i);
   });
@@ -419,7 +433,7 @@ function stageCard(stage) {
 // cleanup in the last.
 function columns(list) {
   const cols = [];
-  for (const stage of list.filter((x) => x.column)) {
+  for (const stage of list.filter((x) => x.column != null)) {
     const col = cols.find((c) => c.name === stage.column) || (cols.push({ name: stage.column, stages: [] }), cols[cols.length - 1]);
     col.stages.push(stage);
   }
@@ -592,7 +606,7 @@ document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-act]");
   if (!el) return;
   const act = el.dataset.act;
-  if (act === "flow" && !S.running) { Object.assign(S, { view: "flow", path: el.dataset.path, stage: null, merge: null }); await loadFlow(); }
+  if (act === "flow" && !S.running) await openFlow(el.dataset.path);
   if (act === "resources") { S.view = S.view === "resources" ? "flow" : "resources"; render(); }
   if (act === "settings") { if (S.view === "settings") { S.view = "flow"; render(); } else await openSettings(); }
   if (act === "copy") {

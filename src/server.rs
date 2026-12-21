@@ -281,6 +281,7 @@ async fn get_project(State(state): State<AppState>, Query(q): Query<ProjectQuery
         "environments": project.environments,
         "resource_kinds": project.resource_kinds,
         "merge_env": project.merge_env,
+        "release_env": project.release_env,
         "flows": flows,
     })))
 }
